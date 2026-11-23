@@ -21,23 +21,23 @@ UVC:
 IMG:
   images_path: /home/qidian/images
 camera_matrix:
-  - 1850.2588968156315
+  - 1775.6613336944117
   - 0
-  - 802.00845639537761
+  - 716.37828800805573
   - 0
-  - 1849.9157619392079
-  - 623.36695564873924
+  - 1775.6203640761844
+  - 552.42843127053504
   - 0
   - 0
   - 1
 distort_coeffs:
-  - -0.032873411400274125
-  - 0.16095359856197272
-  - 0.00049114703466226486
-  - 0.00023607211188843966
+  - -0.06322176465355521
+  - 0.099452443910839933
+  - 0.00047146051851414567
+  - 0.00056842141363130938
   - 0
 Serial:
-  port_name: /dev/rm_usb0
+  port_name: /dev/serial/by-id/usb-1a86_USB_Serial-if00-port0
   baud_rate: 921600
 camera_calib_save_path: ./camera_calib_images
 handeye_calib_save_path: ./handeye_calib_data

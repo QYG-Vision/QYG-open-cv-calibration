@@ -19,17 +19,22 @@ namespace {
 
 constexpr auto CHILD_EXIT_TIMEOUT = std::chrono::milliseconds(600);
 
-// QD 协议 16 字节回传帧：帧头 0xFF / 帧尾 0x0D，角度 int16 ×100 大端。
-std::array<uint8_t, 16> make_frame(float yaw_degrees, float pitch_degrees = 0.0F) {
-    std::array<uint8_t, 16> frame{};
+// 24 字节回传帧：大端 float32，角度直接使用 rad。
+std::array<uint8_t, 24> make_frame(float yaw_radians, float pitch_radians = 0.0F,
+                                  float roll_radians = 0.0F) {
+    std::array<uint8_t, 24> frame{};
     frame[0] = 0xFF;
-    frame[15] = 0x0D;
-    const auto put_i16 = [&frame](size_t offset, int16_t value) {
-        frame[offset] = static_cast<uint8_t>(static_cast<uint16_t>(value) >> 8U);
-        frame[offset + 1] = static_cast<uint8_t>(value);
+    frame[23] = 0x0D;
+    const auto put_float = [&frame](size_t offset, float value) {
+        uint32_t bits;
+        std::memcpy(&bits, &value, sizeof(bits));
+        for (size_t i = 0; i < 4; ++i)
+            frame[offset + i] = static_cast<uint8_t>(bits >> (24 - 8 * i));
     };
-    put_i16(4, static_cast<int16_t>(std::lround(pitch_degrees * 100.0F)));
-    put_i16(6, static_cast<int16_t>(std::lround(yaw_degrees * 100.0F)));
+    put_float(2, roll_radians);
+    put_float(6, pitch_radians);
+    put_float(10, yaw_radians);
+    put_float(14, 15.5F);
     return frame;
 }
 
@@ -119,7 +124,7 @@ TEST_F(SerialDriverShutdownTest, ReadReturnsPromptlyWithoutIncomingData) {
 
 TEST_F(SerialDriverShutdownTest, ReadsFrameSplitAcrossMultipleSerialReads) {
     Serial_driver driver(config_path_.string());
-    const auto frame = make_frame(30.0F);
+    const auto frame = make_frame(static_cast<float>(M_PI / 6.0));
 
     ASSERT_EQ(write(master_fd_, frame.data(), 8), 8);
     std::this_thread::sleep_for(std::chrono::milliseconds(20));
@@ -127,31 +132,30 @@ TEST_F(SerialDriverShutdownTest, ReadsFrameSplitAcrossMultipleSerialReads) {
               static_cast<ssize_t>(frame.size() - 8));
     std::this_thread::sleep_for(std::chrono::milliseconds(200));
 
-    const Eigen::Quaterniond expected = driver.rpyToQuat(0.0, 0.0, 30.0);
+    const Eigen::Quaterniond expected = driver.rpyToQuat(0.0, 0.0, M_PI / 6.0);
     const Eigen::Quaterniond actual = driver.read(std::chrono::steady_clock::now());
     EXPECT_GT(std::abs(actual.dot(expected)), 0.999);
 }
 
 TEST_F(SerialDriverShutdownTest, ConvertsQdPitchFeedbackToRosGimbalPitch) {
     Serial_driver driver(config_path_.string());
-    // 电控 raw pitch = +10°；QD 链路两层取负抵消，标定姿态（odom→gimbal_link TF）
-    // 直接使用电控原值：rpyToQuat(0, +10°, 0) → q.y = +sin(5°)。
-    const auto frame = make_frame(0.0F, 10.0F);
+    // 电控 pitch = +10°（线路传 rad，向下为正），TF 直接使用同号弧度。
+    const auto frame = make_frame(0.0F, static_cast<float>(M_PI / 18.0));
     ASSERT_EQ(write(master_fd_, frame.data(), frame.size()),
               static_cast<ssize_t>(frame.size()));
     std::this_thread::sleep_for(std::chrono::milliseconds(200));
 
     const Eigen::Quaterniond actual = driver.read(std::chrono::steady_clock::now());
-    EXPECT_NEAR(actual.w(), 0.9961946980917455, 1e-9);
+    EXPECT_NEAR(actual.w(), 0.9961946980917455, 1e-8);
     EXPECT_NEAR(actual.x(), 0.0, 1e-9);
-    EXPECT_NEAR(actual.y(), 0.08715574274765817, 1e-9);
+    EXPECT_NEAR(actual.y(), 0.08715574274765817, 1e-8);
     EXPECT_NEAR(actual.z(), 0.0, 1e-9);
 }
 
 TEST_F(SerialDriverShutdownTest, InterpolatesBetweenBracketingSerialSamples) {
     Serial_driver driver(config_path_.string());
     const auto first = make_frame(0.0F);
-    const auto second = make_frame(20.0F);
+    const auto second = make_frame(static_cast<float>(M_PI / 9.0));
     ASSERT_EQ(write(master_fd_, first.data(), first.size()), static_cast<ssize_t>(first.size()));
     std::this_thread::sleep_for(std::chrono::milliseconds(50));
 
@@ -169,6 +173,33 @@ TEST_F(SerialDriverShutdownTest, InterpolatesBetweenBracketingSerialSamples) {
         1.0 - 2.0 * (actual.y() * actual.y() + actual.z() * actual.z()));
     EXPECT_GT(yaw, 0.05);
     EXPECT_LT(yaw, 0.30);
+}
+
+TEST_F(SerialDriverShutdownTest, UsesAllThreeRadiansWithoutPitchSignInversion) {
+    Serial_driver driver(config_path_.string());
+    const auto frame = make_frame(-1.25F, -0.25F, 0.5F);
+    ASSERT_EQ(write(master_fd_, frame.data(), frame.size()), static_cast<ssize_t>(frame.size()));
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+
+    const Eigen::Quaterniond actual = driver.read(std::chrono::steady_clock::now());
+    const Eigen::Quaterniond expected = Eigen::AngleAxisd(-1.25, Eigen::Vector3d::UnitZ())
+        * Eigen::AngleAxisd(-0.25, Eigen::Vector3d::UnitY())
+        * Eigen::AngleAxisd(0.5, Eigen::Vector3d::UnitX());
+    EXPECT_GT(std::abs(actual.dot(expected)), 1.0 - 1e-12);
+}
+
+TEST_F(SerialDriverShutdownTest, SkipsInvalidFrameAndReadsFollowingValidFeedback) {
+    Serial_driver driver(config_path_.string());
+    auto bad = make_frame(1.0F);
+    bad[1] = 6; // 与主工程一致，非法 mode 不得入姿态队列。
+    const auto valid = make_frame(-0.5F, 0.25F);
+    ASSERT_EQ(write(master_fd_, bad.data(), bad.size()), static_cast<ssize_t>(bad.size()));
+    ASSERT_EQ(write(master_fd_, valid.data(), valid.size()), static_cast<ssize_t>(valid.size()));
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    const auto actual = driver.read(std::chrono::steady_clock::now());
+    const Eigen::Quaterniond expected = Eigen::AngleAxisd(-0.5, Eigen::Vector3d::UnitZ())
+        * Eigen::AngleAxisd(0.25, Eigen::Vector3d::UnitY());
+    EXPECT_GT(std::abs(actual.dot(expected)), 1.0 - 1e-12);
 }
 
 } // namespace

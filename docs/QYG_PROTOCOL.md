@@ -1,6 +1,6 @@
 # QYG 哨兵串口协议（标定工具侧）
 
-> ⚠️ 本组件当前**未接入** `Serial_driver`：标定工具现在使用 QD 16 字节协议
+> ⚠️ 本组件当前**未接入** `Serial_driver`：标定工具现在使用 QD 24 字节大端 float32 协议
 > （见 `docs/QD_PROTOCOL.md`）。QYG 39 字节协议的组件与测试保留在此，供
 > 接 QYG 电控时使用；字段结构、CRC 与 QD_Vision26 的 `rm_serial_driver`
 > 保持字节级一致。
@@ -60,7 +60,8 @@ QD_Vision26 的符号链路为：
 ```cpp
 ros_pitch = -frame.pitch;                       // 等价于 QD 的 TF 取负
 q = yaw * pitch * roll;                         // Z*Y*X，与 tf2 setRPY 一致
-q = rpyToQuat(frame.roll, ros_pitch, frame.yaw);
+// QYG 的角度单位为度；若接入现有弧度制辅助函数，需先乘 pi/180。
+q = rpyToQuat(frame.roll * M_PI / 180, ros_pitch * M_PI / 180, frame.yaw * M_PI / 180);
 ```
 
 即标定姿态与 QD 工程 `odom → gimbal_link` TF **同号**。

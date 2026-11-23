@@ -33,16 +33,14 @@ Serial_driver::Serial_driver(const std::string& config_path): queue_(5000) {
         throw std::runtime_error("serial open failed: " + port_name);
     }
 
-    // 把"视觉内部约定"（pitch 抬头为正）的角度转成标定姿态并入队。
-    // 标定姿态与 QD 工程广播的 odom -> gimbal_link TF 同号：
-    // 解析层给出抬头为正的 pitch，此处取负转成 TF 右手系（抬头为负）。
-    auto push_pose = [this](double roll_deg, double pitch_deg, double yaw_deg) {
-        if (!std::isfinite(roll_deg) || !std::isfinite(pitch_deg) || !std::isfinite(yaw_deg))
+    // 24 字节协议直接传输弧度；与主工程 setRPY(roll, pitch, yaw) 同号。
+    // pitch 向下为正，不能再沿用旧协议的取负和度转弧度逻辑。
+    auto push_pose = [this](double roll, double pitch, double yaw) {
+        if (!std::isfinite(roll) || !std::isfinite(pitch) || !std::isfinite(yaw))
             return;
         const auto timestamp = std::chrono::steady_clock::now();
-        const double ros_pitch = -pitch_deg;
-        const auto q = rpyToQuat(roll_deg, ros_pitch, yaw_deg);
-        queue_.push({q, roll_deg, ros_pitch, yaw_deg, timestamp});
+        const auto q = rpyToQuat(roll, pitch, yaw);
+        queue_.push({q, roll, pitch, yaw, timestamp});
     };
 
     daemon_thread_ = std::thread([this, push_pose]() {
@@ -54,7 +52,7 @@ Serial_driver::Serial_driver(const std::string& config_path): queue_(5000) {
                     auto frame = qd_parser_.pop_frame();
                     if (!frame.has_value()) break;
                     const auto fb = qd::qdproto::decode_gimbal_feedback(*frame);
-                    push_pose(fb.roll_degrees, fb.pitch_degrees, fb.yaw_degrees);
+                    push_pose(fb.roll_radians, fb.pitch_radians, fb.yaw_radians);
                 }
             } else if (recv_len < 0) {
                 continue;
@@ -104,19 +102,14 @@ Eigen::Quaterniond Serial_driver::read(std::chrono::steady_clock::time_point tim
 }
 
 /**
- * @brief 欧拉角转四元数，输入角度制    
+ * @brief 欧拉角转四元数，输入弧度制
  * 
- * @param roll 
- * @param pitch 
- * @param yaw 
+ * @param roll 横滚角，rad
+ * @param pitch 俯仰角，rad，向下为正
+ * @param yaw 偏航角，rad，向左为正
  * @return Eigen::Quaterniond 归一化的四元数
  */
 Eigen::Quaterniond Serial_driver::rpyToQuat(double roll, double pitch, double yaw) {
-    // 转弧度
-    roll = roll * M_PI / 180;
-    pitch = pitch * M_PI / 180;
-    yaw = yaw * M_PI / 180;
-
     Eigen::AngleAxisd rollAngle(roll, Eigen::Vector3d::UnitX());
     Eigen::AngleAxisd pitchAngle(pitch, Eigen::Vector3d::UnitY());
     Eigen::AngleAxisd yawAngle(yaw, Eigen::Vector3d::UnitZ());

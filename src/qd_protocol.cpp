@@ -1,41 +1,53 @@
 #include "qd_protocol.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
+#include <limits>
 
 namespace qd::qdproto {
 
 namespace {
 
-/** @brief 网络大端 int16 转主机序（与 QD 工程 swap_bytes 一致）。 */
-int16_t from_big_endian(int16_t value) {
-    return static_cast<int16_t>((static_cast<uint16_t>(value) << 8U)
-                                | (static_cast<uint16_t>(value) >> 8U));
+uint32_t read_u32(const uint8_t* bytes) {
+    return (static_cast<uint32_t>(bytes[0]) << 24U)
+           | (static_cast<uint32_t>(bytes[1]) << 16U)
+           | (static_cast<uint32_t>(bytes[2]) << 8U) | bytes[3];
 }
 
-/** @brief 网络大端 uint32 转主机序（与 QD 工程 swap_bytes 一致）。 */
-uint32_t from_big_endian(uint32_t value) {
-    return ((value << 24U) & 0xFF000000U) | ((value << 8U) & 0x00FF0000U)
-           | ((value >> 8U) & 0x0000FF00U) | ((value >> 24U) & 0x000000FFU);
+float read_float(const uint8_t* bytes) {
+    static_assert(sizeof(float) == 4 && std::numeric_limits<float>::is_iec559);
+    const uint32_t bits = read_u32(bytes);
+    float value;
+    std::memcpy(&value, &bits, sizeof(value));
+    return value;
 }
 
 } // namespace
 
-GimbalFeedbackDegrees decode_gimbal_feedback(const QdReceiveFrame& frame) {
+GimbalFeedbackRadians decode_gimbal_feedback(const QdReceiveFrame& frame) {
     return {
-        static_cast<float>(from_big_endian(frame.roll_raw)) / 100.0F,
-        -static_cast<float>(from_big_endian(frame.pitch_raw)) / 100.0F,
-        static_cast<float>(from_big_endian(frame.yaw_raw)) / 100.0F,
+        read_float(frame.roll_raw),
+        read_float(frame.pitch_raw),
+        read_float(frame.yaw_raw),
+        read_float(frame.bullet_speed_raw),
+        read_u32(frame.mcu_timestamp_raw),
+        frame.mode,
     };
 }
 
 std::optional<QdReceiveFrame> parse_receive_frame(const uint8_t* data, size_t length) {
     if (data == nullptr || length < sizeof(QdReceiveFrame) || data[0] != 0xFF
-        || data[sizeof(QdReceiveFrame) - 1] != 0x0D) {
+        || data[sizeof(QdReceiveFrame) - 1] != 0x0D || data[1] > 5) {
         return std::nullopt;
     }
     QdReceiveFrame frame{};
     std::memcpy(&frame, data, sizeof(frame));
+    const auto feedback = decode_gimbal_feedback(frame);
+    if (!std::isfinite(feedback.roll_radians) || !std::isfinite(feedback.pitch_radians)
+        || !std::isfinite(feedback.yaw_radians) || !std::isfinite(feedback.bullet_speed)) {
+        return std::nullopt;
+    }
     return frame;
 }
 
@@ -52,7 +64,7 @@ void QdStreamParser::append(const uint8_t* data, size_t length) {
 std::optional<QdReceiveFrame> QdStreamParser::pop_frame() {
     constexpr size_t kFrameSize = sizeof(QdReceiveFrame);
     while (buffer_.size() >= kFrameSize) {
-        // 滑动窗口：帧头 0xFF，帧尾 0x0D 必须恰好相隔 15 字节。
+        // 滑动窗口：帧头 0xFF，帧尾 0x0D 必须恰好相隔 23 字节。
         const auto head =
             std::find(buffer_.begin(), buffer_.end() - kFrameSize + 1, static_cast<uint8_t>(0xFF));
         if (head == buffer_.end() - kFrameSize + 1) {
@@ -61,13 +73,16 @@ std::optional<QdReceiveFrame> QdStreamParser::pop_frame() {
         const size_t index = static_cast<size_t>(std::distance(buffer_.begin(), head));
         if (buffer_[index + kFrameSize - 1] == 0x0D) {
             const auto frame = parse_receive_frame(buffer_.data() + index, kFrameSize);
-            buffer_.erase(buffer_.begin(), buffer_.begin() + static_cast<long>(index + kFrameSize));
-            return frame;
+            if (frame) {
+                buffer_.erase(buffer_.begin(),
+                              buffer_.begin() + static_cast<long>(index + kFrameSize));
+                return frame;
+            }
         }
-        // 该 0xFF 不是真帧头（帧尾不匹配），丢一个字节继续搜索。
-        buffer_.erase(buffer_.begin());
+        // 帧尾或载荷不合法，丢弃此候选帧头及前面的噪声，继续搜索。
+        buffer_.erase(buffer_.begin(), head + 1);
     }
-    // 未找到完整帧：保留尾部可能包含帧头的最后 15 字节，丢弃其余。
+    // 未找到完整帧：保留尾部可能包含帧头的最后 23 字节，丢弃其余。
     const size_t keep = std::min(buffer_.size(), kFrameSize - 1);
     buffer_.erase(buffer_.begin(), buffer_.end() - static_cast<long>(keep));
     return std::nullopt;

@@ -13,7 +13,7 @@
 
 #define capacity 256
 /**
- * @brief IMU 姿态数据
+ * @brief IMU 姿态数据，roll/pitch/yaw 单位为弧度。
  */
 struct IMUData {
     Eigen::Quaterniond q;
@@ -38,16 +38,16 @@ public:
      */
     ~Serial_driver();
     /**
-     * @brief 根据目标时间戳读取姿态（线性时间插值）
+     * @brief 根据目标时间戳读取姿态（四元数球面插值 SLERP）
      * @param timestamp 目标时间戳
      * @return Eigen::Quaterniond 四元数姿态
      */
     Eigen::Quaterniond read(std::chrono::steady_clock::time_point timestamp);
     /**
-     * @brief 欧拉角转四元数（角度制）
-     * @param roll 横滚角（度）
-     * @param pitch 俯仰角（度）
-     * @param yaw 偏航角（度）
+     * @brief 欧拉角转四元数（弧度制，与主工程 TF 同号）
+     * @param roll 横滚角（rad）
+     * @param pitch 俯仰角（rad，向下为正）
+     * @param yaw 偏航角（rad，向左为正）
      * @return Eigen::Quaterniond 归一化四元数
      */
     Eigen::Quaterniond rpyToQuat(double roll, double pitch, double yaw);

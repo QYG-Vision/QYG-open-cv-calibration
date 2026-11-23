@@ -144,7 +144,7 @@
 
 ### 姿态输入（Serial_driver）
 
-`Serial_driver`（`include/serial_driver.hpp`）通过 `UartTransporter` 从串口读取四元数数据，在后台线程运行，通过线性插值提供与相机帧时间戳对齐的姿态。仅 `calibrateHandEye` 和 `validateHandEye` 使用，相机标定流程不涉及。
+`Serial_driver`（`include/serial_driver.hpp`）通过 `UartTransporter` 从串口读取 **QD 24 字节大端 float32 反馈帧**（roll/pitch/yaw 单位为 rad），在后台线程构造与主工程 TF 同号的四元数，通过球面插值（SLERP）提供与相机帧时间戳对齐的姿态。协议布局、符号及修改记录见 [QD_PROTOCOL.md](docs/QD_PROTOCOL.md)。仅 `calibrateHandEye` 和 `validateHandEye` 使用，相机标定流程不涉及。
 
 ### 展示层（WebViewer）
 
@@ -212,8 +212,8 @@ camera_matrix: [...]      # 相机内参（手眼标定和重投影误差的输�
 distort_coeffs: [...]     # 畸变系数
 
 Serial:                   # 手眼标定串口（仅 handeye 流程需要）
-  port_name: /dev/rm_usb0
-  baud_rate: 115200
+  port_name: /dev/serial/by-id/usb-1a86_USB_Serial-if00-port0
+  baud_rate: 921600
 
 camera_calib_save_path: ./camera_calib_images
 handeye_calib_save_path: ./handeye_calib_data
