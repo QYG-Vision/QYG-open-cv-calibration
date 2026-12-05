@@ -9,7 +9,7 @@
  * @file qd_protocol.hpp
  * @brief QD 串口协议（24 字节定长帧，与主工程 float_protocol.hpp 一致）。
  *
- * 帧头 `0xFF`，帧尾 `0x0D`；多字节字段按大端序传输；`check_byte` 为预留位，
+ * 帧头 `0xA5`，帧尾 `0x5A`；多字节字段按大端序传输；`check_byte` 为预留位，
  * 同时检查模式范围和所有浮点字段的有限性。
  * 角度为 IEEE 754 float32 弧度，pitch 向下为正，直接用于 odom -> gimbal_link 姿态。
  */
@@ -19,7 +19,7 @@ namespace qd::qdproto {
 #pragma pack(push, 1)
 /** @brief QD 电控回传的 24 字节线路帧；多字节字段保留为大端字节数组。 */
 struct QdReceiveFrame {
-    uint8_t header{0xFF};              // 帧头 0xFF
+    uint8_t header{0xA5};              // 帧头 0xA5
     uint8_t mode{0};                   // 视觉任务和敌方颜色
     uint8_t roll_raw[4]{};             // float32，rad，大端
     uint8_t pitch_raw[4]{};            // float32，rad，向下为正，大端
@@ -27,7 +27,7 @@ struct QdReceiveFrame {
     uint8_t bullet_speed_raw[4]{};     // float32，m/s，大端
     uint8_t mcu_timestamp_raw[4]{};    // uint32，ms，大端
     uint8_t check_byte{0};             // 预留校验位
-    uint8_t tail_byte{0x0D};           // 帧尾 0x0D
+    uint8_t tail_byte{0x5A};           // 帧尾 0x5A
 };
 #pragma pack(pop)
 
@@ -60,7 +60,7 @@ GimbalFeedbackRadians decode_gimbal_feedback(const QdReceiveFrame& frame);
 
 /**
  * @brief 校验帧头尾、长度、mode 0～5 及全部浮点字段有限性。
- * @param data 以帧头 0xFF 开头的缓冲区。
+ * @param data 以帧头 0xA5 开头的缓冲区。
  * @param length 缓冲区长度。
  * @return 首个 24 字节通过校验时返回回传帧，否则返回空值。
  */
@@ -69,7 +69,7 @@ std::optional<QdReceiveFrame> parse_receive_frame(const uint8_t* data, size_t le
 /**
  * @brief 从可能包含噪声和分片数据的字节流中提取 QD 回传帧。
  * @details 对齐 QD 工程 FixedPacketTool 的同步策略：滑动窗口检查
- *          `buf[i] == 0xFF && buf[i+23] == 0x0D`，并校验载荷；缓存上限 4096 字节，
+ *          `buf[i] == 0xA5 && buf[i+23] == 0x5A`，并校验载荷；缓存上限 4096 字节，
  *          超限时保留尾部 1024 字节。
  */
 class QdStreamParser {

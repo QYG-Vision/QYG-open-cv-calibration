@@ -37,8 +37,8 @@ GimbalFeedbackRadians decode_gimbal_feedback(const QdReceiveFrame& frame) {
 }
 
 std::optional<QdReceiveFrame> parse_receive_frame(const uint8_t* data, size_t length) {
-    if (data == nullptr || length < sizeof(QdReceiveFrame) || data[0] != 0xFF
-        || data[sizeof(QdReceiveFrame) - 1] != 0x0D || data[1] > 5) {
+    if (data == nullptr || length < sizeof(QdReceiveFrame) || data[0] != 0xA5
+        || data[sizeof(QdReceiveFrame) - 1] != 0x5A || data[1] > 5) {
         return std::nullopt;
     }
     QdReceiveFrame frame{};
@@ -64,14 +64,14 @@ void QdStreamParser::append(const uint8_t* data, size_t length) {
 std::optional<QdReceiveFrame> QdStreamParser::pop_frame() {
     constexpr size_t kFrameSize = sizeof(QdReceiveFrame);
     while (buffer_.size() >= kFrameSize) {
-        // 滑动窗口：帧头 0xFF，帧尾 0x0D 必须恰好相隔 23 字节。
+        // 滑动窗口：帧头 0xA5，帧尾 0x5A 必须恰好相隔 23 字节。
         const auto head =
-            std::find(buffer_.begin(), buffer_.end() - kFrameSize + 1, static_cast<uint8_t>(0xFF));
+            std::find(buffer_.begin(), buffer_.end() - kFrameSize + 1, static_cast<uint8_t>(0xA5));
         if (head == buffer_.end() - kFrameSize + 1) {
             break;
         }
         const size_t index = static_cast<size_t>(std::distance(buffer_.begin(), head));
-        if (buffer_[index + kFrameSize - 1] == 0x0D) {
+        if (buffer_[index + kFrameSize - 1] == 0x5A) {
             const auto frame = parse_receive_frame(buffer_.data() + index, kFrameSize);
             if (frame) {
                 buffer_.erase(buffer_.begin(),

@@ -23,8 +23,8 @@ constexpr auto CHILD_EXIT_TIMEOUT = std::chrono::milliseconds(600);
 std::array<uint8_t, 24> make_frame(float yaw_radians, float pitch_radians = 0.0F,
                                   float roll_radians = 0.0F) {
     std::array<uint8_t, 24> frame{};
-    frame[0] = 0xFF;
-    frame[23] = 0x0D;
+    frame[0] = 0xA5;
+    frame[23] = 0x5A;
     const auto put_float = [&frame](size_t offset, float value) {
         uint32_t bits;
         std::memcpy(&bits, &value, sizeof(bits));
