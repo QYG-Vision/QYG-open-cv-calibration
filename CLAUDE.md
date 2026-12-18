@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Build & Run
 
-C++17, CMake 3.14+, depends on `libopencv-dev libyaml-cpp-dev libfmt-dev libeigen3-dev` and the bundled HIK SDK (`hikSDK/lib/{amd64,arm64}` selected by `CMAKE_SYSTEM_PROCESSOR`).
+C++17, CMake 3.14+, depends on `libopencv-dev libyaml-cpp-dev libfmt-dev libeigen3-dev` and the bundled ARM64 HIK SDK (`hikSDK/include` and `hikSDK/lib/arm64`).
 
 ```bash
 cmake -S . -B build

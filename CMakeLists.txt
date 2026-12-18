@@ -42,13 +42,10 @@ target_link_libraries(previewCamera PRIVATE calibration_core)
 target_link_libraries(calibrationWorkbench PRIVATE calibration_core)
 
 # 海康SDK
-if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64")
-  set(HIK_LIB_DIR ${CMAKE_CURRENT_SOURCE_DIR}/hikSDK/lib/amd64)
-elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64")
-  set(HIK_LIB_DIR ${CMAKE_CURRENT_SOURCE_DIR}/hikSDK/lib/arm64)
-else()
-  message(FATAL_ERROR "Unsupported architecture: ${CMAKE_HOST_SYSTEM_PROCESSOR}!")
+if(NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)$")
+  message(FATAL_ERROR "The Jetson calibration SDK requires ARM64, got ${CMAKE_SYSTEM_PROCESSOR}")
 endif()
+set(HIK_LIB_DIR ${CMAKE_CURRENT_SOURCE_DIR}/hikSDK/lib/arm64)
 
 target_link_directories(calibration_core PUBLIC ${HIK_LIB_DIR})
 
