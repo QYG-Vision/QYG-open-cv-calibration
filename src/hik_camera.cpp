@@ -51,6 +51,10 @@ Hik_Camera::Hik_Camera(const std::string& config_path): queue_(1) {
         "PixelFormat",
         yaml["HIK"]["pixel_format"].as<std::string>().c_str()
     );
+    const bool reverse_xy =
+        yaml["HIK"]["reverse_xy"] ? yaml["HIK"]["reverse_xy"].as<bool>() : false;
+    MV_CC_SetBoolValue(camera_handle_, "ReverseX", reverse_xy);
+    MV_CC_SetBoolValue(camera_handle_, "ReverseY", reverse_xy);
 
     // 获得图像格式
     auto pixel_type = yaml["HIK"]["pixel_format"].as<std::string>();

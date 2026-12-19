@@ -5,10 +5,11 @@ pattern_rows: 7
 pattern_cols: 7
 square_size: 25
 HIK:
+  reverse_xy: true
   enable_frame_rate: false
   frame_rate: 200
   exposure_time: 50000
-  gain: 0.0
+  gain: 20.0
   adc_bit_depth: ADCBitDepth_8
   pixel_format: BayerRG8
 UVC:
@@ -43,7 +44,7 @@ camera_calib_save_path: ./camera_calib_images
 handeye_calib_save_path: ./handeye_calib_data
 auto_collect_enabled: true
 auto_collect_interval_ms: 50
-auto_collect_param_distance: 0.2
+auto_collect_param_distance: 0.20000000000000001
 auto_collect_param_ranges: [0.7, 0.7, 0.4, 0.5]
 auto_collect_goodenough_samples: 40
 auto_collect_max_chessboard_speed: -1.0
