@@ -14,7 +14,7 @@ find_package(Eigen3 REQUIRED)
 find_package(fmt REQUIRED)
 find_package(Threads REQUIRED)
 # 源文件
-aux_source_directory(${CMAKE_CURRENT_SOURCE_DIR}/src SRC_LIST)
+file(GLOB SRC_LIST CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp")
 
 # 公共库：避免在多个可执行文件中重复编译 src 下源码
 add_library(calibration_core STATIC ${SRC_LIST})

@@ -72,11 +72,11 @@ Hik_Camera::Hik_Camera(const std::string& config_path): queue_(1) {
         while (running_) {
             MV_FRAME_OUT raw;
             nRet = MV_CC_GetImageBuffer(camera_handle_, &raw, 1000);
-            // 打上时间戳
+            // 与主工程一致，用取帧时刻减去半曝光估计曝光中点。
             auto timestamp = std::chrono::steady_clock::now();
             std::chrono::duration<double, std::micro> half_exposure(exposure_time_ / 2.0);
             timestamp = timestamp
-                + std::chrono::duration_cast<std::chrono::steady_clock::duration>(half_exposure);
+                - std::chrono::duration_cast<std::chrono::steady_clock::duration>(half_exposure);
 
             if (nRet != MV_OK) {
                 std::cout << std::hex << "No image data: " << nRet << std::dec << std::endl;

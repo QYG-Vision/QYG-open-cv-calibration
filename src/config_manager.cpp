@@ -4,13 +4,14 @@
 #include <cmath>
 #include <iomanip>
 #include <sstream>
+#include <stdexcept>
 #include <yaml-cpp/yaml.h>
 
 namespace qd {
 
 // ---- helpers ----
 
-static std::string json_escape(const std::string& s) {
+std::string json_escape(const std::string& s) {
     std::string out;
     out.reserve(s.size() + 4);
     for (char c : s) {
@@ -183,32 +184,16 @@ bool ConfigManager::update_from_json(const std::string& json_body,
         set_num_if("pattern_cols");
         set_num_if("square_size");
 
-        // HIK sub-block
-        {
-            auto h_start = json_body.find("\"HIK\"");
-            if (h_start != std::string::npos) {
-                set_if("enable_frame_rate");
-                set_num_if("frame_rate");
-                set_num_if("exposure_time");
-                set_num_if("gain");
-                set_if("adc_bit_depth");
-                set_if("pixel_format");
+        // 相机设置必须写入对应设备，避免曝光和增益被写到顶层后重启仍无效。
+        const auto body = YAML::Load(json_body);
+        for (const auto section : {"HIK", "UVC", "IMG"}) {
+            if (!body[section] || !body[section].IsMap()) continue;
+            for (const auto key : {"exposure_time", "gain", "enable_frame_rate", "frame_rate",
+                                   "adc_bit_depth", "pixel_format", "video_path", "image_width",
+                                   "image_height", "images_path"}) {
+                if (body[section][key] && body[section][key].IsScalar())
+                    cfg[section][key] = body[section][key];
             }
-        }
-
-        // UVC sub-block
-        {
-            set_if("video_path");
-            set_num_if("image_width");
-            set_num_if("image_height");
-            set_num_if("frame_rate");
-            set_num_if("exposure_time");
-            set_num_if("gain");
-        }
-
-        // IMG sub-block
-        {
-            set_if("images_path");
         }
 
         // Serial sub-block
@@ -242,6 +227,8 @@ bool ConfigManager::update_from_json(const std::string& json_body,
         // Write back
         std::ofstream fout(config_path_);
         fout << cfg;
+        fout.close();
+        if (!fout) throw std::runtime_error("配置文件写入失败");
         return true;
     } catch (const std::exception& e) {
         error_msg = e.what();

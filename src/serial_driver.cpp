@@ -63,6 +63,11 @@ Serial_driver::Serial_driver(const std::string& config_path) {
     fmt::print("open serial finish \n");
 }
 
+qd::PoseTimeline Serial_driver::pose_history() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return timeline_;
+}
+
 Serial_driver::~Serial_driver() {
     running_ = false;
     if (daemon_thread_.joinable())

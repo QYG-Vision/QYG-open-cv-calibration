@@ -35,6 +35,9 @@ public:
     Eigen::Quaterniond read(std::chrono::steady_clock::time_point timestamp);
     /// @brief 按相机时刻加 Kalibr 偏移查询。无有效插值时返回空。
     std::optional<Eigen::Quaterniond> read_aligned(qd::PoseTimeline::Time timestamp);
+    /// @brief 在串口锁内复制未叠加配置偏移的姿态历史。
+    /// @return 同一时间基准下的姿态快照，供动态标定在锁外重复查询。
+    qd::PoseTimeline pose_history();
     /**
      * @brief 欧拉角转四元数（弧度制，与主工程 TF 同号）
      * @param roll 横滚角（rad）

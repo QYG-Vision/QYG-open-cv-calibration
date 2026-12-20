@@ -95,6 +95,11 @@ int main(int argc, char* argv[]) {
                                                 const std::string& body) -> RouteResponse {
         ConfigManager cm(config_path);
         std::string err;
+        const auto session = task_ctrl.snapshot();
+        if (session.task_type.find("timeshift_") == 0 &&
+            (session.state == "running" || session.state == "computing" ||
+             session.state == "review_pending"))
+            return {409, "text/plain", "请先结束时间偏移任务再修改配置"};
         if (cm.update_from_json(body, err)) {
             return {200, "text/plain", "OK"};
         }
@@ -119,6 +124,9 @@ int main(int argc, char* argv[]) {
         else if (type_str == "handeye_calibration") type = TaskType::handeye_calibration;
         else if (type_str == "handeye_validation") type = TaskType::handeye_validation;
         else if (type_str == "handeye_recalibration") type = TaskType::handeye_recalibration;
+        else if (type_str == "timeshift_calibration") type = TaskType::timeshift_calibration;
+        else if (type_str == "timeshift_validation") type = TaskType::timeshift_validation;
+        else return {400, "text/plain", "未知任务"};
 
         task_ctrl.enqueue_start(type);
         return {202, "text/plain", "任务指令已提交"};
@@ -143,6 +151,8 @@ int main(int argc, char* argv[]) {
         else if (action_str == "reset") action = TaskAction::reset;
         else if (action_str == "accept_intrinsics") action = TaskAction::accept_intrinsics;
         else if (action_str == "reject_intrinsics") action = TaskAction::reject_intrinsics;
+        else if (action_str == "accept_timeshift") action = TaskAction::accept_timeshift;
+        else return {400, "text/plain", "未知操作"};
 
         task_ctrl.enqueue_action(action);
         return {202, "text/plain", "操作指令已提交"};
@@ -159,7 +169,7 @@ int main(int argc, char* argv[]) {
         std::string logs_json = "[";
         for (size_t i = 0; i < logs.size(); ++i) {
             if (i > 0) logs_json += ",";
-            logs_json += "\"" + logs[i] + "\"";
+            logs_json += "\"" + json_escape(logs[i]) + "\"";
         }
         logs_json += "]";
 

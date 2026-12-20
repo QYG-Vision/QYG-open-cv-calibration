@@ -4,6 +4,10 @@
 
 namespace qd {
 
+/// @brief 转义工作台 JSON 字符串中的特殊字符。
+/// @return 不含两端引号的字符串内容。
+std::string json_escape(const std::string& s);
+
 /// @brief YAML 配置文件的读写与 JSON 序列化
 /// @details 用于标定工作台前端配置编辑的 C++ 后端。
 ///          所有字段以 JSON 格式在前端编辑，后端负责与 config/calibration.yaml 双向同步。

@@ -63,6 +63,24 @@ public:
         return a->q.slerp(k, b->q).normalized();
     }
 
+    /// @brief 检查主机时间区间是否完整覆盖，动态标定拒绝跨越缺包的插值。
+    /// @param first 区间起点（含）。
+    /// @param last 区间终点（含）。
+    /// @return 两端均有姿态且中间没有超过 20 ms 的空洞时为真。
+    bool covers(Time first, Time last) const {
+        first -= origin_.time_since_epoch();
+        last -= origin_.time_since_epoch();
+        if (poses_.empty() || first > last || first < poses_.front().t || last > poses_.back().t)
+            return false;
+        auto it = std::upper_bound(poses_.begin(), poses_.end(), first,
+                                   [](Time t, const Pose& p) { return t < p.t; });
+        while (it != poses_.end() && (it - 1)->t < last) {
+            if (it->t - (it - 1)->t > std::chrono::milliseconds(20)) return false;
+            ++it;
+        }
+        return true;
+    }
+
     /// @brief 兼容原 read 接口的最近姿态。
     Eigen::Quaterniond latest() const {
         return poses_.empty() ? Eigen::Quaterniond::Identity() : poses_.back().q;
