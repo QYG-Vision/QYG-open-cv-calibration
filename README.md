@@ -144,7 +144,7 @@
 
 ### 姿态输入（Serial_driver）
 
-`Serial_driver`（`include/serial_driver.hpp`）通过 `UartTransporter` 从串口读取 **QD 24 字节大端 float32 反馈帧**（roll/pitch/yaw 单位为 rad），在后台线程构造与主工程 TF 同号的四元数，通过球面插值（SLERP）提供与相机帧时间戳对齐的姿态。协议布局、符号及修改记录见 [QD_PROTOCOL.md](docs/QD_PROTOCOL.md)。仅 `calibrateHandEye` 和 `validateHandEye` 使用，相机标定流程不涉及。
+`Serial_driver`（`include/serial_driver.hpp`）通过 `UartTransporter` 从串口读取 **QD 24 字节大端 float32 反馈帧**（roll/pitch/yaw 单位为 rad），在后台线程构造与主工程 TF 同号的四元数，通过球面插值（SLERP）提供与相机帧时间戳对齐的姿态。协议布局、符号及修改记录见 [QD_PROTOCOL.md](docs/QD_PROTOCOL.md)。CLI 和工作台的手眼标定、验证共用该逻辑。示例配置启用 `Serial.use_mcu_timestamp`，旧配置缺省使用接收时间。`Serial.timeshift_cam_imu` 单位为秒，按相机时间加偏移查询姿态，默认 0。无有效插值时跳过该帧。
 
 ### 展示层（WebViewer）
 

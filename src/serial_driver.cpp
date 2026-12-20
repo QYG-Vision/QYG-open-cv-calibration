@@ -8,11 +8,18 @@
 #include <memory>
 #include <stdexcept>
 
-Serial_driver::Serial_driver(const std::string& config_path): queue_(5000) {
+Serial_driver::Serial_driver(const std::string& config_path) {
     auto yaml = YAML::LoadFile(config_path);
 
     auto port_name = yaml["Serial"]["port_name"].as<std::string>();
     auto baud_rate = yaml["Serial"]["baud_rate"].as<int>();
+
+    use_mcu_ = yaml["Serial"]["use_mcu_timestamp"].as<bool>(false);
+    const double shift = yaml["Serial"]["timeshift_cam_imu"].as<double>(0.0);
+    if (!std::isfinite(shift) || std::abs(shift) > 5)
+        throw std::invalid_argument("Serial.timeshift_cam_imu must be within +/-5 seconds");
+    shift_ = std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+        std::chrono::duration<double>(shift));
 
     // debug
     fmt::print("import port_name: {} \n", port_name);
@@ -35,28 +42,22 @@ Serial_driver::Serial_driver(const std::string& config_path): queue_(5000) {
 
     // 24 字节协议直接传输弧度；与主工程 setRPY(roll, pitch, yaw) 同号。
     // pitch 向下为正，不能再沿用旧协议的取负和度转弧度逻辑。
-    auto push_pose = [this](double roll, double pitch, double yaw) {
-        if (!std::isfinite(roll) || !std::isfinite(pitch) || !std::isfinite(yaw))
-            return;
-        const auto timestamp = std::chrono::steady_clock::now();
-        const auto q = rpyToQuat(roll, pitch, yaw);
-        queue_.push({q, roll, pitch, yaw, timestamp});
-    };
-
-    daemon_thread_ = std::thread([this, push_pose]() {
+    daemon_thread_ = std::thread([this]() {
         while (running_) {
-            const int recv_len = uart_transporter->read(tmp_buffer_, capacity);
-            if (recv_len > 0) {
-                qd_parser_.append(tmp_buffer_, static_cast<size_t>(recv_len));
-                while (true) {
-                    auto frame = qd_parser_.pop_frame();
-                    if (!frame.has_value()) break;
+            const int n = uart_transporter->read(tmp_buffer_, sizeof(tmp_buffer_));
+            if (n <= 0) continue;
+            const auto rx = std::chrono::steady_clock::now();
+            qd_parser_.append(tmp_buffer_, static_cast<size_t>(n));
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                while (auto frame = qd_parser_.pop_frame()) {
                     const auto fb = qd::qdproto::decode_gimbal_feedback(*frame);
-                    push_pose(fb.roll_radians, fb.pitch_radians, fb.yaw_radians);
+                    const auto q = rpyToQuat(fb.roll_radians, fb.pitch_radians, fb.yaw_radians);
+                    timeline_.push(rx, use_mcu_ ? std::optional<uint32_t>(fb.mcu_timestamp)
+                                                : std::nullopt, q);
                 }
-            } else if (recv_len < 0) {
-                continue;
             }
+            ready_.notify_all();
         }
     });
     fmt::print("open serial finish \n");
@@ -71,34 +72,16 @@ Serial_driver::~Serial_driver() {
 }
 
 Eigen::Quaterniond Serial_driver::read(std::chrono::steady_clock::time_point timestamp) {
-    if (data_behind_.timestamp < timestamp)
-        data_ahead_ = data_behind_;
+    if (auto q = read_aligned(timestamp)) return *q;
+    std::lock_guard<std::mutex> lock(mutex_);
+    return timeline_.latest();
+}
 
-    while (queue_.pop_for(data_behind_, std::chrono::milliseconds(100))) {
-        if (data_behind_.timestamp > timestamp)
-            break;
-        data_ahead_ = data_behind_;
-    }
-
-    if (data_behind_.timestamp <= timestamp)
-        return data_ahead_.q.normalized();
-
-    Eigen::Quaterniond q_a = data_ahead_.q.normalized();
-    Eigen::Quaterniond q_b = data_behind_.q.normalized();
-    auto t_a = data_ahead_.timestamp;
-    auto t_b = data_behind_.timestamp;
-    auto t_c = timestamp;
-    std::chrono::duration<double> t_ab = t_b - t_a;
-    std::chrono::duration<double> t_ac = t_c - t_a;
-
-    // 四元数插值
-    if (t_ab <= std::chrono::duration<double>::zero())
-        return q_b;
-
-    auto k = t_ac / t_ab;
-    Eigen::Quaterniond q_c = q_a.slerp(k, q_b).normalized();
-
-    return q_c;
+std::optional<Eigen::Quaterniond> Serial_driver::read_aligned(qd::PoseTimeline::Time timestamp) {
+    const auto target = timestamp + shift_;
+    std::unique_lock<std::mutex> lock(mutex_);
+    ready_.wait_for(lock, std::chrono::milliseconds(100), [&] { return !timeline_.pending(target); });
+    return timeline_.sample(target);
 }
 
 /**

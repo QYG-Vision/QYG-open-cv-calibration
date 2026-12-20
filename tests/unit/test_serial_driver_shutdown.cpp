@@ -14,6 +14,7 @@
 #include <unistd.h>
 
 #include "serial_driver.hpp"
+#include "config_manager.hpp"
 
 namespace {
 
@@ -157,11 +158,11 @@ TEST_F(SerialDriverShutdownTest, InterpolatesBetweenBracketingSerialSamples) {
     const auto first = make_frame(0.0F);
     const auto second = make_frame(static_cast<float>(M_PI / 9.0));
     ASSERT_EQ(write(master_fd_, first.data(), first.size()), static_cast<ssize_t>(first.size()));
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    std::this_thread::sleep_for(std::chrono::milliseconds(25));
 
     const auto target_timestamp = std::chrono::steady_clock::now();
     std::thread writer([&] {
-        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        std::this_thread::sleep_for(std::chrono::milliseconds(25));
         EXPECT_EQ(write(master_fd_, second.data(), second.size()),
                   static_cast<ssize_t>(second.size()));
     });
@@ -203,3 +204,56 @@ TEST_F(SerialDriverShutdownTest, SkipsInvalidFrameAndReadsFollowingValidFeedback
 }
 
 } // namespace
+
+TEST(PoseTimeline, BatchWrapDuplicateReorderAndRepeatedQueries) {
+    using namespace std::chrono_literals;
+    qd::PoseTimeline history;
+    auto rx = qd::PoseTimeline::Time{} + 1s;
+    auto a = Eigen::Quaterniond::Identity();
+    Eigen::Quaterniond b(Eigen::AngleAxisd(1, Eigen::Vector3d::UnitZ()));
+    history.push(rx, 0xfffffff6u, a);
+    history.push(rx, 10, b);
+    history.push(rx, 10, a);
+    history.push(rx, 9, a);
+    for (double k : {0.25, 0.75, 0.5}) {
+        auto q = history.sample(rx - 20ms + std::chrono::milliseconds(int(20*k)));
+        ASSERT_TRUE(q);
+        EXPECT_LT(q->angularDistance(a.slerp(k, b)), 1e-9);
+    }
+    EXPECT_FALSE(history.sample(rx + 1ms));
+    EXPECT_FALSE(history.sample(rx - 21ms));
+    history.push(rx + 150ms, 160, b);
+    EXPECT_FALSE(history.sample(rx + 70ms));
+    history.push(rx + 160ms, 0, a);
+    EXPECT_FALSE(history.sample(rx));
+}
+
+TEST_F(SerialDriverShutdownTest, AppliesNegativeShiftToBatchedMcuSamples) {
+    std::ofstream(config_path_, std::ios::app)
+        << "  use_mcu_timestamp: true\n  timeshift_cam_imu: -0.04\n";
+    Serial_driver driver(config_path_.string());
+    auto first = make_frame(0);
+    auto second = make_frame(1);
+    second[21] = 80;
+    std::array<uint8_t, 48> batch{};
+    std::copy(first.begin(), first.end(), batch.begin());
+    std::copy(second.begin(), second.end(), batch.begin()+24);
+    auto now = std::chrono::steady_clock::now();
+    ASSERT_EQ(write(master_fd_, batch.data(), batch.size()), 48);
+    auto q = driver.read_aligned(now);
+    ASSERT_TRUE(q);
+    EXPECT_NEAR(q->angularDistance(Eigen::Quaterniond::Identity()), 0.5, 0.2);
+}
+
+
+TEST_F(SerialDriverShutdownTest, WorkbenchPersistsSerialShiftAndMode) {
+    qd::ConfigManager manager(config_path_.string());
+    std::string error;
+    ASSERT_TRUE(manager.update_from_json(
+        R"({"Serial":{"use_mcu_timestamp":true,"timeshift_cam_imu":-8.121e-5}})", error));
+    auto cfg = YAML::LoadFile(config_path_);
+    EXPECT_TRUE(cfg["Serial"]["use_mcu_timestamp"].as<bool>());
+    EXPECT_DOUBLE_EQ(cfg["Serial"]["timeshift_cam_imu"].as<double>(), -8.121e-5);
+    EXPECT_FALSE(cfg["timeshift_cam_imu"]);
+    EXPECT_NE(manager.to_json().find("\"use_mcu_timestamp\": true"), std::string::npos);
+}

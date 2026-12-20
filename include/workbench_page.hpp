@@ -182,6 +182,8 @@ header .info span{color:#6c7086}header .info strong{color:#cdd6f4}
   <details style="margin:0 16px">
     <summary style="font-size:12px;color:#89b4fa;cursor:pointer">高级配置</summary>
     <label>串口设备</label><input id="cfg-serial-port" onchange="cfgChanged()">
+    <label>使用 MCU 采样时间</label><input id="cfg-mcu" type="checkbox" onchange="cfgChanged()">
+    <label>相机到 IMU 偏移 (秒)</label><input id="cfg-shift" type="number" step="any" min="-5" max="5" onchange="cfgChanged()">
     <label>串口波特率</label><input id="cfg-serial-baud" type="number" onchange="cfgChanged()">
     <label>HIK 曝光 (us)</label><input id="cfg-hik-exp" type="number" onchange="cfgChanged()">
     <label>HIK 增益</label><input id="cfg-hik-gain" type="number" step="0.1" onchange="cfgChanged()">
@@ -325,6 +327,8 @@ function populateConfig(cfg) {
   document.getElementById('cfg-he-save').value = cfg.handeye_calib_save_path || '';
   if (cfg.Serial) {
     document.getElementById('cfg-serial-port').value = cfg.Serial.port_name || '';
+    document.getElementById('cfg-mcu').checked = !!cfg.Serial.use_mcu_timestamp;
+    document.getElementById('cfg-shift').value = cfg.Serial.timeshift_cam_imu || 0;
     document.getElementById('cfg-serial-baud').value = cfg.Serial.baud_rate || 115200;
   }
   if (cfg.HIK) {
@@ -360,6 +364,8 @@ async function saveConfig() {
     handeye_calib_save_path: document.getElementById('cfg-he-save').value,
     Serial: {
       port_name: document.getElementById('cfg-serial-port').value,
+      use_mcu_timestamp: document.getElementById('cfg-mcu').checked,
+      timeshift_cam_imu: Number(document.getElementById('cfg-shift').value),
       baud_rate: parseInt(document.getElementById('cfg-serial-baud').value)||115200
     },
     HIK: {

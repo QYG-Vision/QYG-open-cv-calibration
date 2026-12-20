@@ -1,7 +1,9 @@
 #pragma once
 
 #include "qd_protocol.hpp"
-#include "thread_safe_queue.hpp"
+#include "pose_timeline.hpp"
+#include <mutex>
+#include <condition_variable>
 #include "uart_transporter.hpp"
 #include <Eigen/Dense>
 #include <atomic>
@@ -10,18 +12,6 @@
 #include <memory>
 #include <thread>
 #include <yaml-cpp/yaml.h>
-
-#define capacity 256
-/**
- * @brief IMU 姿态数据，roll/pitch/yaw 单位为弧度。
- */
-struct IMUData {
-    Eigen::Quaterniond q;
-    double roll;
-    double pitch;
-    double yaw;
-    std::chrono::steady_clock::time_point timestamp;
-};
 
 /**
  * @brief 串口 IMU 数据读取与插值
@@ -40,9 +30,11 @@ public:
     /**
      * @brief 根据目标时间戳读取姿态（四元数球面插值 SLERP）
      * @param timestamp 目标时间戳
-     * @return Eigen::Quaterniond 四元数姿态
+     * @return Eigen::Quaterniond 四元数姿态，缺样时回退至最新姿态或单位四元数
      */
     Eigen::Quaterniond read(std::chrono::steady_clock::time_point timestamp);
+    /// @brief 按相机时刻加 Kalibr 偏移查询。无有效插值时返回空。
+    std::optional<Eigen::Quaterniond> read_aligned(qd::PoseTimeline::Time timestamp);
     /**
      * @brief 欧拉角转四元数（弧度制，与主工程 TF 同号）
      * @param roll 横滚角（rad）
@@ -53,14 +45,15 @@ public:
     Eigen::Quaterniond rpyToQuat(double roll, double pitch, double yaw);
 
 private:
-    IMUData data_ahead_{ Eigen::Quaterniond::Identity(), 0.0, 0.0, 0.0, {} };
-    IMUData data_behind_{ Eigen::Quaterniond::Identity(), 0.0, 0.0, 0.0, {} };
-
-    uint8_t tmp_buffer_[capacity];
+    qd::PoseTimeline timeline_;
+    std::mutex mutex_;
+    std::condition_variable ready_;
+    bool use_mcu_{};
+    std::chrono::steady_clock::duration shift_{};
+    uint8_t tmp_buffer_[256];
 
     std::unique_ptr<UartTransporter> uart_transporter;
     qd::qdproto::QdStreamParser qd_parser_;
-    tools::ThreadSafeQueue<IMUData> queue_;
     std::thread daemon_thread_;
     std::atomic<bool> running_ { true };
 };

@@ -1,6 +1,8 @@
 #include "config_manager.hpp"
 
 #include <fstream>
+#include <cmath>
+#include <iomanip>
 #include <sstream>
 #include <yaml-cpp/yaml.h>
 
@@ -133,6 +135,9 @@ std::string ConfigManager::to_json() const {
     if (cfg["Serial"]) {
         auto s = cfg["Serial"];
         js << "\"port_name\": " << yaml_to_json_str(s, "port_name") << ",";
+        js << "\"use_mcu_timestamp\": " << (s["use_mcu_timestamp"].as<bool>(false) ? "true" : "false") << ",";
+        js << "\"timeshift_cam_imu\": " << std::setprecision(17)
+           << s["timeshift_cam_imu"].as<double>(0.0) << ",";
         js << "\"baud_rate\": " << (s["baud_rate"] ? s["baud_rate"].as<std::string>() : "115200");
     }
     js << "},";
@@ -208,8 +213,21 @@ bool ConfigManager::update_from_json(const std::string& json_body,
 
         // Serial sub-block
         {
-            set_if("port_name");
-            set_num_if("baud_rate");
+            auto serial = cfg["Serial"];
+            for (const auto key : {"port_name", "baud_rate", "use_mcu_timestamp", "timeshift_cam_imu"}) {
+                auto v = extract_json_str(json_body, key);
+                if (v.empty()) continue;
+                const std::string name(key);
+                if (name == "port_name") serial[key] = v;
+                else if (name == "baud_rate") serial[key] = std::stoi(v);
+                else if (name == "use_mcu_timestamp") serial[key] = YAML::Load(v).as<bool>();
+                else {
+                    const double shift = std::stod(v);
+                    if (!std::isfinite(shift) || std::abs(shift) > 5)
+                        throw std::invalid_argument("Invalid timeshift_cam_imu");
+                    serial[key] = shift;
+                }
+            }
         }
 
         set_if("camera_calib_save_path");

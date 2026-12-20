@@ -1,3 +1,4 @@
+#include <opencv2/imgproc.hpp>
 #include "task_controller.hpp"
 #include "intrinsic_result_parser.hpp"
 
@@ -459,15 +460,25 @@ void TaskController::process_frame(
             break;
         case TaskType::handeye_calibration:
             if (serial_) {
-                Eigen::Quaterniond q = serial_->read(timestamp);
-                calibrate_->collect_handeye(img, q, manual_collect);
-                calibrate_->display_rpy(img, q);
+                auto q = serial_->read_aligned(timestamp);
+                if (!q) {
+                    cv::putText(img, "IMU sync unavailable", {20, 40}, cv::FONT_HERSHEY_SIMPLEX,
+                                0.8, cv::Scalar(0, 0, 255), 2);
+                    break;
+                }
+                calibrate_->collect_handeye(img, *q, manual_collect);
+                calibrate_->display_rpy(img, *q);
             }
             break;
         case TaskType::handeye_validation:
             if (serial_) {
-                Eigen::Quaterniond q = serial_->read(timestamp);
-                calibrate_->validate_handeye(img, q);
+                auto q = serial_->read_aligned(timestamp);
+                if (!q) {
+                    cv::putText(img, "IMU sync unavailable", {20, 40}, cv::FONT_HERSHEY_SIMPLEX,
+                                0.8, cv::Scalar(0, 0, 255), 2);
+                    break;
+                }
+                calibrate_->validate_handeye(img, *q);
             }
             break;
         default:
