@@ -6,6 +6,7 @@
 #include <memory>
 #include <opencv2/core/mat.hpp>
 #include <opencv2/highgui.hpp>
+#include <opencv2/imgproc.hpp>
 #include "web_viewer.hpp"
 #include <yaml-cpp/yaml.h>
 
@@ -57,7 +58,6 @@ int main(int argc, char* argv[]) {
     qd::FrameStats stats;
 
     std::chrono::steady_clock::time_point timestamp;
-    Eigen::Quaterniond q;
 
     std::cout << "手眼标定验证程序启动" << std::endl;
     std::cout << "验证方法：位置一致性验证法" << std::endl;
@@ -69,7 +69,7 @@ int main(int argc, char* argv[]) {
         Mat img;
         device->read(img, timestamp);
         stats.tickCapture(!img.empty());
-        q = protocol_->read(timestamp);
+        auto q = protocol_->read_aligned(timestamp);
 
         // 检查图像
         if (img.empty()) {
@@ -78,7 +78,12 @@ int main(int argc, char* argv[]) {
         }
 
         // 验证手眼标定
-        calibrate_.validate_handeye(img, q);
+        if (q) {
+            calibrate_.validate_handeye(img, *q);
+        } else {
+            cv::putText(img, "IMU sync unavailable", {20, 40}, cv::FONT_HERSHEY_SIMPLEX,
+                        0.8, cv::Scalar(0, 0, 255), 2);
+        }
 
         // 显示云台姿态（用于参考）
         // calibrate_.display_rpy(img, q);

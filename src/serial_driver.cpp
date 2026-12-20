@@ -1,60 +1,25 @@
+#include "qd_protocol.hpp"
 #include "serial_driver.hpp"
 #include "uart_transporter.hpp"
-#include <algorithm>
-#include <array>
 #include <cmath>
 #include <cstddef>
-#include <cstdint>
-#include <cstring>
 #include <fmt/core.h>
 #include <iostream>
 #include <memory>
 #include <stdexcept>
-#include <vector>
 
-namespace {
-
-#pragma pack(push, 1)
-struct QygReceiveFrame {
-    uint8_t header[2];
-    uint8_t current_mode;
-    float chassis_vx;
-    float chassis_vy;
-    float chassis_wz;
-    uint16_t sentry_state;
-    float yaw;
-    float pitch;
-    float roll;
-    float bullet_speed;
-    uint32_t mcu_timestamp;
-    uint16_t crc16;
-};
-#pragma pack(pop)
-
-static_assert(sizeof(QygReceiveFrame) == 39, "QYG receive frame must be 39 bytes");
-static_assert(offsetof(QygReceiveFrame, yaw) == 17, "Invalid QYG yaw offset");
-static_assert(offsetof(QygReceiveFrame, pitch) == 21, "Invalid QYG pitch offset");
-static_assert(offsetof(QygReceiveFrame, roll) == 25, "Invalid QYG roll offset");
-
-/// @brief 计算 QYG 回传帧使用的 CRC-16/DECT。
-uint16_t qyg_crc16(const uint8_t* data, size_t length) {
-    uint16_t crc = 0xFFFF;
-    for (size_t i = 0; i < length; ++i) {
-        crc ^= data[i];
-        for (int bit = 0; bit < 8; ++bit)
-            crc = (crc & 1U) ? static_cast<uint16_t>((crc >> 1U) ^ 0x8408U)
-                             : static_cast<uint16_t>(crc >> 1U);
-    }
-    return crc;
-}
-
-} // namespace
-
-Serial_driver::Serial_driver(const std::string& config_path): queue_(5000) {
+Serial_driver::Serial_driver(const std::string& config_path) {
     auto yaml = YAML::LoadFile(config_path);
 
     auto port_name = yaml["Serial"]["port_name"].as<std::string>();
     auto baud_rate = yaml["Serial"]["baud_rate"].as<int>();
+
+    use_mcu_ = yaml["Serial"]["use_mcu_timestamp"].as<bool>(false);
+    const double shift = yaml["Serial"]["timeshift_cam_imu"].as<double>(0.0);
+    if (!std::isfinite(shift) || std::abs(shift) > 5)
+        throw std::invalid_argument("Serial.timeshift_cam_imu must be within +/-5 seconds");
+    shift_ = std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+        std::chrono::duration<double>(shift));
 
     // debug
     fmt::print("import port_name: {} \n", port_name);
@@ -75,49 +40,36 @@ Serial_driver::Serial_driver(const std::string& config_path): queue_(5000) {
         throw std::runtime_error("serial open failed: " + port_name);
     }
 
+    // 哨兵 45 字节协议直接传输弧度；与主工程 setRPY(roll, pitch, yaw) 同号。
+    // pitch 向下为正，不能再沿用旧协议的取负和度转弧度逻辑。
     daemon_thread_ = std::thread([this]() {
-        std::vector<uint8_t> receive_buffer;
-        constexpr std::array<uint8_t, 2> kHeader{'G', 'D'};
         while (running_) {
-            const int recv_len = uart_transporter->read(tmp_buffer_, capacity);
-            if (recv_len <= 0) continue;
-
-            receive_buffer.insert(receive_buffer.end(), tmp_buffer_, tmp_buffer_ + recv_len);
-            if (receive_buffer.size() > 4096)
-                receive_buffer.erase(receive_buffer.begin(), receive_buffer.end() - 1024);
-            while (true) {
-                const auto header = std::search(receive_buffer.begin(), receive_buffer.end(),
-                                                kHeader.begin(), kHeader.end());
-                if (header == receive_buffer.end()) {
-                    const bool keep_g = !receive_buffer.empty() && receive_buffer.back() == 'G';
-                    receive_buffer.clear();
-                    if (keep_g) receive_buffer.push_back('G');
-                    break;
+            const int n = uart_transporter->read(tmp_buffer_, sizeof(tmp_buffer_));
+            if (n <= 0) continue;
+            const auto rx = std::chrono::steady_clock::now();
+            qd_parser_.append(tmp_buffer_, static_cast<size_t>(n));
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                while (auto frame = qd_parser_.pop_frame()) {
+                    // 年龄低七位饱和且支持年龄时姿态无效。采样时间已在帧内，无需再扣年龄。
+                    if (frame->pose_age_byte == 0xFFU) {
+                        continue;
+                    }
+                    const auto fb = qd::qdproto::decode_gimbal_feedback(*frame);
+                    const auto q = rpyToQuat(fb.roll_radians, fb.pitch_radians, fb.yaw_radians);
+                    timeline_.push(rx, use_mcu_ ? std::optional<uint32_t>(fb.mcu_timestamp)
+                                                : std::nullopt, q);
                 }
-                receive_buffer.erase(receive_buffer.begin(), header);
-                if (receive_buffer.size() < sizeof(QygReceiveFrame)) break;
-
-                QygReceiveFrame frame{};
-                std::memcpy(&frame, receive_buffer.data(), sizeof(frame));
-                if (frame.crc16 != qyg_crc16(receive_buffer.data(), sizeof(frame) - 2)) {
-                    receive_buffer.erase(receive_buffer.begin());
-                    continue;
-                }
-                receive_buffer.erase(receive_buffer.begin(),
-                                     receive_buffer.begin() + sizeof(frame));
-                if (!std::isfinite(frame.roll) || !std::isfinite(frame.pitch)
-                    || !std::isfinite(frame.yaw))
-                    continue;
-
-                const auto timestamp = std::chrono::steady_clock::now();
-                // QYG pitch 抬头为正；标定姿态与 QD 的 odom -> gimbal_link TF 同号。
-                const double ros_pitch = -frame.pitch;
-                const auto q = rpyToQuat(frame.roll, ros_pitch, frame.yaw);
-                queue_.push({q, frame.roll, ros_pitch, frame.yaw, timestamp});
             }
+            ready_.notify_all();
         }
     });
     fmt::print("open serial finish \n");
+}
+
+qd::PoseTimeline Serial_driver::pose_history() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return timeline_;
 }
 
 Serial_driver::~Serial_driver() {
@@ -129,50 +81,27 @@ Serial_driver::~Serial_driver() {
 }
 
 Eigen::Quaterniond Serial_driver::read(std::chrono::steady_clock::time_point timestamp) {
-    if (data_behind_.timestamp < timestamp)
-        data_ahead_ = data_behind_;
+    if (auto q = read_aligned(timestamp)) return *q;
+    std::lock_guard<std::mutex> lock(mutex_);
+    return timeline_.latest();
+}
 
-    while (queue_.pop_for(data_behind_, std::chrono::milliseconds(100))) {
-        if (data_behind_.timestamp > timestamp)
-            break;
-        data_ahead_ = data_behind_;
-    }
-
-    if (data_behind_.timestamp <= timestamp)
-        return data_ahead_.q.normalized();
-
-    Eigen::Quaterniond q_a = data_ahead_.q.normalized();
-    Eigen::Quaterniond q_b = data_behind_.q.normalized();
-    auto t_a = data_ahead_.timestamp;
-    auto t_b = data_behind_.timestamp;
-    auto t_c = timestamp;
-    std::chrono::duration<double> t_ab = t_b - t_a;
-    std::chrono::duration<double> t_ac = t_c - t_a;
-
-    // 四元数插值
-    if (t_ab <= std::chrono::duration<double>::zero())
-        return q_b;
-
-    auto k = t_ac / t_ab;
-    Eigen::Quaterniond q_c = q_a.slerp(k, q_b).normalized();
-
-    return q_c;
+std::optional<Eigen::Quaterniond> Serial_driver::read_aligned(qd::PoseTimeline::Time timestamp) {
+    const auto target = timestamp + shift_;
+    std::unique_lock<std::mutex> lock(mutex_);
+    ready_.wait_for(lock, std::chrono::milliseconds(100), [&] { return !timeline_.pending(target); });
+    return timeline_.sample(target);
 }
 
 /**
- * @brief 欧拉角转四元数，输入角度制    
+ * @brief 欧拉角转四元数，输入弧度制
  * 
- * @param roll 
- * @param pitch 
- * @param yaw 
+ * @param roll 横滚角，rad
+ * @param pitch 俯仰角，rad，向下为正
+ * @param yaw 偏航角，rad，向左为正
  * @return Eigen::Quaterniond 归一化的四元数
  */
 Eigen::Quaterniond Serial_driver::rpyToQuat(double roll, double pitch, double yaw) {
-    // 转弧度
-    roll = roll * M_PI / 180;
-    pitch = pitch * M_PI / 180;
-    yaw = yaw * M_PI / 180;
-
     Eigen::AngleAxisd rollAngle(roll, Eigen::Vector3d::UnitX());
     Eigen::AngleAxisd pitchAngle(pitch, Eigen::Vector3d::UnitY());
     Eigen::AngleAxisd yawAngle(yaw, Eigen::Vector3d::UnitZ());

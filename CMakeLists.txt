@@ -14,7 +14,7 @@ find_package(Eigen3 REQUIRED)
 find_package(fmt REQUIRED)
 find_package(Threads REQUIRED)
 # 源文件
-aux_source_directory(${CMAKE_CURRENT_SOURCE_DIR}/src SRC_LIST)
+file(GLOB SRC_LIST CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp")
 
 # 公共库：避免在多个可执行文件中重复编译 src 下源码
 add_library(calibration_core STATIC ${SRC_LIST})
@@ -123,6 +123,12 @@ if(BUILD_TESTING)
     add_executable(test_serial_driver_shutdown tests/unit/test_serial_driver_shutdown.cpp)
     target_link_libraries(test_serial_driver_shutdown PRIVATE gtest_main calibration_core util)
     gtest_discover_tests(test_serial_driver_shutdown)
+
+    # 哨兵 45 字节大端反馈帧
+    add_executable(test_qd_protocol tests/unit/test_qd_protocol.cpp)
+    target_include_directories(test_qd_protocol PRIVATE ${PROJECT_SOURCE_DIR}/include)
+    target_link_libraries(test_qd_protocol PRIVATE gtest_main calibration_core)
+    gtest_discover_tests(test_qd_protocol)
 
     # AutoCollector
     add_executable(test_auto_collector tests/unit/test_auto_collector.cpp)

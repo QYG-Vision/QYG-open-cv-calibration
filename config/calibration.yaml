@@ -1,9 +1,10 @@
 device: HIK
 calibrateCamera_flags: 0x00080
+# DFvision HC7-240-12.5 使用 7×7 对称圆，圆心距 25 mm，圆直径 12.5 mm。
 pattern: circles
 pattern_rows: 7
 pattern_cols: 7
-square_size: 25
+square_size: 25  # 相邻圆心距，mm
 HIK:
   enable_frame_rate: false
   frame_rate: 200
@@ -37,8 +38,10 @@ distort_coeffs:
   - 0.00023607211188843966
   - 0
 Serial:
-  port_name: /dev/rm_usb0
+  port_name: /dev/ttyVISION0
   baud_rate: 921600
+  use_mcu_timestamp: true  # 姿态采样时刻，ms
+  timeshift_cam_imu: 0.0   # 秒，查询时刻 = 图像时刻 + 偏移
 camera_calib_save_path: ./camera_calib_images
 handeye_calib_save_path: ./handeye_calib_data
 auto_collect_enabled: true

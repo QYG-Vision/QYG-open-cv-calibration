@@ -14,27 +14,29 @@
 #include <unistd.h>
 
 #include "serial_driver.hpp"
+#include "config_manager.hpp"
 
 namespace {
 
 constexpr auto CHILD_EXIT_TIMEOUT = std::chrono::milliseconds(600);
 
-std::array<uint8_t, 39> make_frame(float yaw_degrees, float pitch_degrees = 0.0F) {
-    std::array<uint8_t, 39> frame{};
-    frame[0] = 'G';
-    frame[1] = 'D';
-    std::memcpy(frame.data() + 17, &yaw_degrees, sizeof(yaw_degrees));
-    std::memcpy(frame.data() + 21, &pitch_degrees, sizeof(pitch_degrees));
-
-    uint16_t crc = 0xFFFF;
-    for (size_t i = 0; i < frame.size() - 2; ++i) {
-        crc ^= frame[i];
-        for (int bit = 0; bit < 8; ++bit)
-            crc = (crc & 1U) ? static_cast<uint16_t>((crc >> 1U) ^ 0x8408U)
-                             : static_cast<uint16_t>(crc >> 1U);
-    }
-    frame[37] = static_cast<uint8_t>(crc & 0xFFU);
-    frame[38] = static_cast<uint8_t>(crc >> 8U);
+// 45 字节回传帧：大端 float32，角度直接使用 rad。
+std::array<uint8_t, 45> make_frame(float yaw_radians, float pitch_radians = 0.0F,
+                                  float roll_radians = 0.0F) {
+    std::array<uint8_t, 45> frame{};
+    frame[0] = 0xFE;
+    frame[44] = 0x0D;
+    const auto put_float = [&frame](size_t offset, float value) {
+        uint32_t bits;
+        std::memcpy(&bits, &value, sizeof(bits));
+        for (size_t i = 0; i < 4; ++i)
+            frame[offset + i] = static_cast<uint8_t>(bits >> (24 - 8 * i));
+    };
+    put_float(2, roll_radians);
+    put_float(6, pitch_radians);
+    put_float(10, 2.0F);
+    put_float(14, yaw_radians);
+    put_float(18, 15.5F);
     return frame;
 }
 
@@ -124,7 +126,7 @@ TEST_F(SerialDriverShutdownTest, ReadReturnsPromptlyWithoutIncomingData) {
 
 TEST_F(SerialDriverShutdownTest, ReadsFrameSplitAcrossMultipleSerialReads) {
     Serial_driver driver(config_path_.string());
-    const auto frame = make_frame(30.0F);
+    const auto frame = make_frame(static_cast<float>(M_PI / 6.0));
 
     ASSERT_EQ(write(master_fd_, frame.data(), 8), 8);
     std::this_thread::sleep_for(std::chrono::milliseconds(20));
@@ -132,35 +134,36 @@ TEST_F(SerialDriverShutdownTest, ReadsFrameSplitAcrossMultipleSerialReads) {
               static_cast<ssize_t>(frame.size() - 8));
     std::this_thread::sleep_for(std::chrono::milliseconds(200));
 
-    const Eigen::Quaterniond expected = driver.rpyToQuat(0.0, 0.0, 30.0);
+    const Eigen::Quaterniond expected = driver.rpyToQuat(0.0, 0.0, M_PI / 6.0);
     const Eigen::Quaterniond actual = driver.read(std::chrono::steady_clock::now());
     EXPECT_GT(std::abs(actual.dot(expected)), 0.999);
 }
 
-TEST_F(SerialDriverShutdownTest, ConvertsQygHeadUpPitchToRosGimbalPitch) {
+TEST_F(SerialDriverShutdownTest, ConvertsQdPitchFeedbackToRosGimbalPitch) {
     Serial_driver driver(config_path_.string());
-    const auto frame = make_frame(0.0F, 10.0F);
+    // 电控 pitch = +10°（线路传 rad，向下为正），TF 直接使用同号弧度。
+    const auto frame = make_frame(0.0F, static_cast<float>(M_PI / 18.0));
     ASSERT_EQ(write(master_fd_, frame.data(), frame.size()),
               static_cast<ssize_t>(frame.size()));
     std::this_thread::sleep_for(std::chrono::milliseconds(200));
 
     const Eigen::Quaterniond actual = driver.read(std::chrono::steady_clock::now());
-    EXPECT_NEAR(actual.w(), 0.9961946980917455, 1e-9);
+    EXPECT_NEAR(actual.w(), 0.9961946980917455, 1e-8);
     EXPECT_NEAR(actual.x(), 0.0, 1e-9);
-    EXPECT_NEAR(actual.y(), -0.08715574274765817, 1e-9);
+    EXPECT_NEAR(actual.y(), 0.08715574274765817, 1e-8);
     EXPECT_NEAR(actual.z(), 0.0, 1e-9);
 }
 
 TEST_F(SerialDriverShutdownTest, InterpolatesBetweenBracketingSerialSamples) {
     Serial_driver driver(config_path_.string());
     const auto first = make_frame(0.0F);
-    const auto second = make_frame(20.0F);
+    const auto second = make_frame(static_cast<float>(M_PI / 9.0));
     ASSERT_EQ(write(master_fd_, first.data(), first.size()), static_cast<ssize_t>(first.size()));
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    std::this_thread::sleep_for(std::chrono::milliseconds(25));
 
     const auto target_timestamp = std::chrono::steady_clock::now();
     std::thread writer([&] {
-        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        std::this_thread::sleep_for(std::chrono::milliseconds(25));
         EXPECT_EQ(write(master_fd_, second.data(), second.size()),
                   static_cast<ssize_t>(second.size()));
     });
@@ -174,4 +177,87 @@ TEST_F(SerialDriverShutdownTest, InterpolatesBetweenBracketingSerialSamples) {
     EXPECT_LT(yaw, 0.30);
 }
 
+TEST_F(SerialDriverShutdownTest, UsesAllThreeRadiansWithoutPitchSignInversion) {
+    Serial_driver driver(config_path_.string());
+    const auto frame = make_frame(-1.25F, -0.25F, 0.5F);
+    ASSERT_EQ(write(master_fd_, frame.data(), frame.size()), static_cast<ssize_t>(frame.size()));
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+
+    const Eigen::Quaterniond actual = driver.read(std::chrono::steady_clock::now());
+    const Eigen::Quaterniond expected = Eigen::AngleAxisd(-1.25, Eigen::Vector3d::UnitZ())
+        * Eigen::AngleAxisd(-0.25, Eigen::Vector3d::UnitY())
+        * Eigen::AngleAxisd(0.5, Eigen::Vector3d::UnitX());
+    EXPECT_GT(std::abs(actual.dot(expected)), 1.0 - 1e-12);
+}
+
+TEST_F(SerialDriverShutdownTest, SkipsInvalidFrameAndReadsFollowingValidFeedback) {
+    Serial_driver driver(config_path_.string());
+    auto bad = make_frame(1.0F);
+    bad[1] = 6; // 与主工程一致，非法 mode 不得入姿态队列。
+    const auto valid = make_frame(-0.5F, 0.25F);
+    auto stale = make_frame(2.0F);
+    stale[34] = 0xFF;
+    ASSERT_EQ(write(master_fd_, bad.data(), bad.size()), static_cast<ssize_t>(bad.size()));
+    ASSERT_EQ(write(master_fd_, valid.data(), valid.size()), static_cast<ssize_t>(valid.size()));
+    ASSERT_EQ(write(master_fd_, stale.data(), stale.size()), static_cast<ssize_t>(stale.size()));
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    const auto actual = driver.read(std::chrono::steady_clock::now());
+    const Eigen::Quaterniond expected = Eigen::AngleAxisd(-0.5, Eigen::Vector3d::UnitZ())
+        * Eigen::AngleAxisd(0.25, Eigen::Vector3d::UnitY());
+    EXPECT_GT(std::abs(actual.dot(expected)), 1.0 - 1e-12);
+}
+
 } // namespace
+
+TEST(PoseTimeline, BatchWrapDuplicateReorderAndRepeatedQueries) {
+    using namespace std::chrono_literals;
+    qd::PoseTimeline history;
+    auto rx = qd::PoseTimeline::Time{} + 1s;
+    auto a = Eigen::Quaterniond::Identity();
+    Eigen::Quaterniond b(Eigen::AngleAxisd(1, Eigen::Vector3d::UnitZ()));
+    history.push(rx, 0xfffffff6u, a);
+    history.push(rx, 10, b);
+    history.push(rx, 10, a);
+    history.push(rx, 9, a);
+    for (double k : {0.25, 0.75, 0.5}) {
+        auto q = history.sample(rx - 20ms + std::chrono::milliseconds(int(20*k)));
+        ASSERT_TRUE(q);
+        EXPECT_LT(q->angularDistance(a.slerp(k, b)), 1e-9);
+    }
+    EXPECT_FALSE(history.sample(rx + 1ms));
+    EXPECT_FALSE(history.sample(rx - 21ms));
+    history.push(rx + 150ms, 160, b);
+    EXPECT_FALSE(history.sample(rx + 70ms));
+    history.push(rx + 160ms, 0, a);
+    EXPECT_FALSE(history.sample(rx));
+}
+
+TEST_F(SerialDriverShutdownTest, AppliesNegativeShiftToBatchedMcuSamples) {
+    std::ofstream(config_path_, std::ios::app)
+        << "  use_mcu_timestamp: true\n  timeshift_cam_imu: -0.04\n";
+    Serial_driver driver(config_path_.string());
+    auto first = make_frame(0);
+    auto second = make_frame(1);
+    second[25] = 80;
+    std::array<uint8_t, 90> batch{};
+    std::copy(first.begin(), first.end(), batch.begin());
+    std::copy(second.begin(), second.end(), batch.begin() + first.size());
+    auto now = std::chrono::steady_clock::now();
+    ASSERT_EQ(write(master_fd_, batch.data(), batch.size()), 90);
+    auto q = driver.read_aligned(now);
+    ASSERT_TRUE(q);
+    EXPECT_NEAR(q->angularDistance(Eigen::Quaterniond::Identity()), 0.5, 0.2);
+}
+
+
+TEST_F(SerialDriverShutdownTest, WorkbenchPersistsSerialShiftAndMode) {
+    qd::ConfigManager manager(config_path_.string());
+    std::string error;
+    ASSERT_TRUE(manager.update_from_json(
+        R"({"Serial":{"use_mcu_timestamp":true,"timeshift_cam_imu":-8.121e-5}})", error));
+    auto cfg = YAML::LoadFile(config_path_);
+    EXPECT_TRUE(cfg["Serial"]["use_mcu_timestamp"].as<bool>());
+    EXPECT_DOUBLE_EQ(cfg["Serial"]["timeshift_cam_imu"].as<double>(), -8.121e-5);
+    EXPECT_FALSE(cfg["timeshift_cam_imu"]);
+    EXPECT_NE(manager.to_json().find("\"use_mcu_timestamp\": true"), std::string::npos);
+}

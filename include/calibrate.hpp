@@ -63,8 +63,8 @@ struct Paramer {
     }
 
     Pattern   pattern;    ///< 标定板类型
-    cv::Size  boardSize;  ///< 标定板内角点个数 (cols, rows)
-    float     squareSize; ///< 标定板方格边长 (mm)
+    cv::Size  boardSize;  ///< 标定板特征点个数 (cols, rows)
+    float     squareSize; ///< 对称圆心距或棋盘格边长 (mm)
     float     grid_width; ///< 标定板宽度 (mm)
 };
 
@@ -166,7 +166,7 @@ static Eigen::Vector3d eulers(Eigen::Matrix3d R, int axis0, int axis1, int axis2
 /// @brief 在图像上绘制标定板坐标系 (原点O, X+, Y+, Board Dir)
 /// @param img 输入/输出图像
 /// @param pixel_points 检测到的标定板角点
-/// @param board_size 标定板内角点尺寸
+/// @param board_size 标定板特征点尺寸
 inline void draw_board_orientation(
     cv::Mat& img, const std::vector<cv::Point2f>& pixel_points, const cv::Size& board_size
 ) {
@@ -299,7 +299,7 @@ inline double calculate_reprojection_error(
 }
 
 /// @brief 检查标定板角点间距是否过密
-/// @details 遍历棋盘格相邻角点，若最小间距低于 MINI_DISTANCE_PIX 则发出警告。
+/// @details 遍历标定板相邻特征点，若最小间距低于 MINI_DISTANCE_PIX 则发出警告。
 /// @param paramer 标定板参数
 /// @param pixel_points 检测到的 2D 角点
 /// @return (是否满足最小距离要求, 最小距离像素值)

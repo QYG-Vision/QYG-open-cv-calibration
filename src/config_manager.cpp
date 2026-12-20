@@ -1,14 +1,17 @@
 #include "config_manager.hpp"
 
 #include <fstream>
+#include <cmath>
+#include <iomanip>
 #include <sstream>
+#include <stdexcept>
 #include <yaml-cpp/yaml.h>
 
 namespace qd {
 
 // ---- helpers ----
 
-static std::string json_escape(const std::string& s) {
+std::string json_escape(const std::string& s) {
     std::string out;
     out.reserve(s.size() + 4);
     for (char c : s) {
@@ -86,9 +89,9 @@ std::string ConfigManager::to_json() const {
     js << "\"device\": " << yaml_to_json_str(cfg, "device") << ",";
     js << "\"calibrateCamera_flags\": " << yaml_to_json_str(cfg, "calibrateCamera_flags") << ",";
     js << "\"pattern\": " << yaml_to_json_str(cfg, "pattern") << ",";
-    js << "\"pattern_rows\": " << (cfg["pattern_rows"] ? cfg["pattern_rows"].as<std::string>() : "8") << ",";
-    js << "\"pattern_cols\": " << (cfg["pattern_cols"] ? cfg["pattern_cols"].as<std::string>() : "8") << ",";
-    js << "\"square_size\": " << (cfg["square_size"] ? cfg["square_size"].as<std::string>() : "35") << ",";
+    js << "\"pattern_rows\": " << (cfg["pattern_rows"] ? cfg["pattern_rows"].as<std::string>() : "7") << ",";
+    js << "\"pattern_cols\": " << (cfg["pattern_cols"] ? cfg["pattern_cols"].as<std::string>() : "7") << ",";
+    js << "\"square_size\": " << (cfg["square_size"] ? cfg["square_size"].as<std::string>() : "25") << ",";
 
     // HIK
     js << "\"HIK\": {";
@@ -133,7 +136,10 @@ std::string ConfigManager::to_json() const {
     if (cfg["Serial"]) {
         auto s = cfg["Serial"];
         js << "\"port_name\": " << yaml_to_json_str(s, "port_name") << ",";
-        js << "\"baud_rate\": " << (s["baud_rate"] ? s["baud_rate"].as<std::string>() : "115200");
+        js << "\"use_mcu_timestamp\": " << (s["use_mcu_timestamp"].as<bool>(false) ? "true" : "false") << ",";
+        js << "\"timeshift_cam_imu\": " << std::setprecision(17)
+           << s["timeshift_cam_imu"].as<double>(0.0) << ",";
+        js << "\"baud_rate\": " << (s["baud_rate"] ? s["baud_rate"].as<std::string>() : "921600");
     }
     js << "},";
 
@@ -178,38 +184,35 @@ bool ConfigManager::update_from_json(const std::string& json_body,
         set_num_if("pattern_cols");
         set_num_if("square_size");
 
-        // HIK sub-block
-        {
-            auto h_start = json_body.find("\"HIK\"");
-            if (h_start != std::string::npos) {
-                set_if("enable_frame_rate");
-                set_num_if("frame_rate");
-                set_num_if("exposure_time");
-                set_num_if("gain");
-                set_if("adc_bit_depth");
-                set_if("pixel_format");
+        // 相机设置必须写入对应设备，避免曝光和增益被写到顶层后重启仍无效。
+        const auto body = YAML::Load(json_body);
+        for (const auto section : {"HIK", "UVC", "IMG"}) {
+            if (!body[section] || !body[section].IsMap()) continue;
+            for (const auto key : {"exposure_time", "gain", "enable_frame_rate", "frame_rate",
+                                   "adc_bit_depth", "pixel_format", "video_path", "image_width",
+                                   "image_height", "images_path"}) {
+                if (body[section][key] && body[section][key].IsScalar())
+                    cfg[section][key] = body[section][key];
             }
-        }
-
-        // UVC sub-block
-        {
-            set_if("video_path");
-            set_num_if("image_width");
-            set_num_if("image_height");
-            set_num_if("frame_rate");
-            set_num_if("exposure_time");
-            set_num_if("gain");
-        }
-
-        // IMG sub-block
-        {
-            set_if("images_path");
         }
 
         // Serial sub-block
         {
-            set_if("port_name");
-            set_num_if("baud_rate");
+            auto serial = cfg["Serial"];
+            for (const auto key : {"port_name", "baud_rate", "use_mcu_timestamp", "timeshift_cam_imu"}) {
+                auto v = extract_json_str(json_body, key);
+                if (v.empty()) continue;
+                const std::string name(key);
+                if (name == "port_name") serial[key] = v;
+                else if (name == "baud_rate") serial[key] = std::stoi(v);
+                else if (name == "use_mcu_timestamp") serial[key] = YAML::Load(v).as<bool>();
+                else {
+                    const double shift = std::stod(v);
+                    if (!std::isfinite(shift) || std::abs(shift) > 5)
+                        throw std::invalid_argument("Invalid timeshift_cam_imu");
+                    serial[key] = shift;
+                }
+            }
         }
 
         set_if("camera_calib_save_path");
@@ -224,6 +227,8 @@ bool ConfigManager::update_from_json(const std::string& json_body,
         // Write back
         std::ofstream fout(config_path_);
         fout << cfg;
+        fout.close();
+        if (!fout) throw std::runtime_error("配置文件写入失败");
         return true;
     } catch (const std::exception& e) {
         error_msg = e.what();
