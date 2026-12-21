@@ -97,6 +97,11 @@ if(BUILD_TESTING)
     set(TEST_DATA_DIR ${CMAKE_CURRENT_SOURCE_DIR}/tests/data)
 
     # ----- 单元测试 -----
+    add_executable(test_hik_timestamp tests/unit/test_hik_timestamp.cpp)
+    target_include_directories(test_hik_timestamp PRIVATE ${PROJECT_SOURCE_DIR}/include)
+    target_link_libraries(test_hik_timestamp PRIVATE gtest_main)
+    gtest_discover_tests(test_hik_timestamp)
+
     add_executable(test_handeye_result tests/unit/test_handeye_result.cpp)
     target_link_libraries(test_handeye_result PRIVATE gtest_main calibration_core)
     gtest_discover_tests(test_handeye_result)

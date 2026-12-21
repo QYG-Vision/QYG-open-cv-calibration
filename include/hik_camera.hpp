@@ -31,9 +31,9 @@ public:
      */
     cv::Mat get_image() override;
     /**
-     * @brief 读取图像与时间戳
-     * @param img 输出图像
-     * @param timestamp 输出时间戳
+     * @brief 读取图像和由海康主机时间戳减半曝光得到的估计曝光中点。
+     * @param[out] img 输出图像，SDK 时间戳无效时为空。
+     * @param[out] timestamp 映射到姿态单调时钟的图像时刻，仅图像非空时有效。
      */
     void read(cv::Mat& img, std::chrono::steady_clock::time_point& timestamp) override;
 
