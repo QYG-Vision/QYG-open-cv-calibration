@@ -6,6 +6,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -16,6 +17,7 @@
 #include "calibrate.hpp"
 #include "config_manager.hpp"
 #include "serial_driver.hpp"
+#include "time_shift_calibrator.hpp"
 
 namespace qd {
 
@@ -27,6 +29,8 @@ enum class TaskType {
     handeye_calibration,
     handeye_validation,
     handeye_recalibration,
+    timeshift_calibration,
+    timeshift_validation,
 };
 
 /// @brief 任务运行状态
@@ -51,6 +55,7 @@ enum class TaskAction {
     reset,
     accept_intrinsics,
     reject_intrinsics,
+    accept_timeshift,
 };
 
 /// @brief 任务状态快照，序列化为 JSON 发送给前端
@@ -81,6 +86,12 @@ struct TaskSnapshot {
     bool serial_enabled = false;
     std::string serial_status = "closed";
     std::string serial_error_message;
+
+    // 时间偏移标定和独立验证共用的实时数据。
+    calibrate::MotionProgress motion;
+    std::optional<calibrate::TimeShiftResult> timing_result;
+    std::optional<double> candidate_ms;
+    double current_ms = 0;
 
     std::string to_json() const;
 };
@@ -161,6 +172,9 @@ private:
 
     void finalize_intrinsic_result();
 
+    /// @brief 计算偏移或检验固定值，只有独立验证改善时允许用户写回。
+    void compute_timeshift();
+
     bool open_serial();
     void close_serial();
 
@@ -172,6 +186,11 @@ private:
     std::unique_ptr<ConfigManager>        config_mgr_;
     std::unique_ptr<BackupManager>        backup_mgr_;
     std::unique_ptr<Serial_driver>        serial_;
+    std::unique_ptr<calibrate::TimeShiftCalibrator> timing_;
+    calibrate::MotionProgress motion_;
+    std::optional<calibrate::TimeShiftResult> timing_result_;
+    std::optional<double> candidate_ms_;
+    std::string timing_config_;
 
     std::string serial_status_ = "closed";
     std::string serial_error_message_;

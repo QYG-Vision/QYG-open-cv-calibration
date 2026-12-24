@@ -15,14 +15,14 @@
 
 **推荐完整流程**分两种：
 
-- **工作台流程（推荐）**：启动 `calibrationWorkbench` → 在页面中修改配置 → 执行“内参标定” → 查看重投影误差并确认写回内参 → 执行“手眼标定” → 执行“手眼验证”
+- **工作台流程（推荐）**　启动 `calibrationWorkbench` → 内参标定与确认写回 → 手眼标定与验证 → 动态时间偏移标定 → 时间偏移补偿效果验证
 - **经典 CLI 流程**：修改配置 → `calibrateCamera` 得到 `camera_calibration.yaml` → **手动**将内参/畸变回写到 `config/calibration.yaml` → `calibrateHandEye` 采集并计算 → `validateHandEye` 验证
 
 ## 标定工作台（推荐入口）
 
 `calibrationWorkbench` 是当前最完整的交互入口，仍然基于同一个 `WebViewer`（默认 `http://localhost:8080`），但不是单纯的视频页，而是内嵌了一个单页应用：
 
-- 左侧：任务列表，支持内参标定 / 内参验证 / 手眼标定 / 手眼验证，以及两种“重新标定”任务
+- 左侧可选择内参、手眼、动态时间偏移的标定与验证，也可重新标定内参和手眼外参。
 - 中间：实时视频流与操作按钮
 - 右侧：`config/calibration.yaml` 的常用字段编辑、结果摘要与最近日志
 
@@ -31,6 +31,35 @@
 - 内参标定完成后进入“确认阶段”，用户确认后才会把新内参写回 `config/calibration.yaml`
 - 重新标定前会自动备份旧结果到 `backups/<task>/<timestamp>/`
 - 不必在多个可执行文件之间来回切换，任务状态由统一的 `TaskController` 管理
+
+### 动态时间偏移标定与补偿验证
+
+**2026-12-24 步兵 Jetson 适配**。当前 `Serial.timeshift_cam_imu` 为 0，尚无实车测量值。
+海康取 SDK 主机时间戳（ms）减半曝光，再转换到单调时钟。按电控侧 Fight 模式说明，
+`mcu_timestamp` 对应本地 BMI088 三轴姿态解算完成后的发布时间（ms），yaw 无额外 CAN 延迟。
+`Serial.use_mcu_timestamp` 应保持开启。主工程内构建时直接使用 `rm_utils` 的同步器，
+单独检出本仓库时使用 `standalone` 中的同版副本。修改相机配置后请重启工作台。
+
+1. 使用实时相机和连续姿态反馈，先完成内参和手眼验证。工作台会读取当前配置和启动目录中的
+   `handeye_calibration.yaml`。固定板和云台底座，保证摆动时整板清晰可见。
+2. 选择「动态时间偏移标定」并开始任务。左右各摆约 5°，平滑加减速和换向，连续做 6～10 秒。
+   画面上方会提示缺样、板检测和动作进度。最近 12 秒内有效数据达到 30 帧、4 秒、
+   主轴总摆幅 6° 和 3 次换向后，点击「计算时间偏移」。重采可点「清空重采」。
+3. 点击「开始独立验证」，改变摆动节奏，重新采集并点「对比补偿效果」。本轮只检验固定候选值。
+   相对原配置角度均方根误差降低超过 5% 且不高于零偏移时，可点击「确认写回偏移」。
+   未确认时保留原配置。单独启动「时间偏移补偿效果验证」可比较已配置偏移与零偏移。
+4. 工作台在启动目录分别保存本轮的 `timeshift_calibration.yaml` 和 `timeshift_validation.yaml`。
+   候选值在本次工作台会话中传递。页面显示毫秒，写入的 `Serial.timeshift_cam_imu` 使用秒，
+   姿态查询时刻等于图像时刻加偏移。更换相机、采集方式或时间戳基准后需重测。
+
+确认写回仅修改本仓库的 YAML。确认同一相机、曝光、时间基准及姿态来源后，
+将主工程的 `timestamp_offset` 设为 `-Serial.timeshift_cam_imu`（秒），再做 ROS 实车复核。
+现场每轮采集后另存两份报告，下一轮计算会覆盖同名文件。
+
+计算在 ±60 ms 内每隔 1 ms 搜索一次。所有候选共用同一批能完整插值的图像，
+比较标定板中心在世界系中的方向与其平均方向的夹角。清晰度沿用内参采集阈值，
+单帧重投影误差超过 2 px 或姿态间隙超过 20 ms 的数据不参与计算。
+这些阈值用于初步筛选，无法保证实车绝对精度。功能仅使用图像和带时间戳的姿态，不依赖兵种字段。
 
 ## 代码结构总览
 
@@ -115,7 +144,8 @@
         ├──► ConfigManager   (配置读写)
         ├──► BackupManager   (重标定备份)
         ├──► Serial_driver   (按需启停)
-        └──► Calibrate       (真正的标定逻辑)
+        ├──► TimeShiftCalibrator (动态时间偏移与独立验证)
+        └──► Calibrate       (内参和手眼标定)
 ```
 
 ## 关键模块说明
@@ -144,7 +174,7 @@
 
 ### 姿态输入（Serial_driver）
 
-`Serial_driver`（`include/serial_driver.hpp`）通过 `UartTransporter` 从串口读取 **QD 24 字节大端 float32 反馈帧**（roll/pitch/yaw 单位为 rad），在后台线程构造与主工程 TF 同号的四元数，通过球面插值（SLERP）提供与相机帧时间戳对齐的姿态。协议布局、符号及修改记录见 [QD_PROTOCOL.md](docs/QD_PROTOCOL.md)。仅 `calibrateHandEye` 和 `validateHandEye` 使用，相机标定流程不涉及。
+`Serial_driver`（`include/serial_driver.hpp`）通过 `UartTransporter` 从串口读取 **QD 24 字节大端 float32 反馈帧**（roll/pitch/yaw 单位为 rad），在后台线程构造与主工程 TF 同号的四元数，通过球面插值（SLERP）提供与相机帧时间戳对齐的姿态。协议布局、符号及修改记录见 [QD_PROTOCOL.md](docs/QD_PROTOCOL.md)。CLI 和工作台的手眼标定、验证共用该逻辑。示例配置启用 `Serial.use_mcu_timestamp`，旧配置缺省使用接收时间。`Serial.timeshift_cam_imu` 单位为秒，按相机时间加偏移查询姿态，默认 0。无有效插值时跳过该帧。
 
 ### 展示层（WebViewer）
 
@@ -211,9 +241,11 @@ square_size: 35           # mm
 camera_matrix: [...]      # 相机内参（手眼标定和重投影误差的输入）
 distort_coeffs: [...]     # 畸变系数
 
-Serial:                   # 手眼标定串口（仅 handeye 流程需要）
-  port_name: /dev/serial/by-id/usb-1a86_USB_Serial-if00-port0
+Serial:                   # 手眼及时间偏移任务
+  port_name: /dev/serial/by-id/usb-Echo_Echo_385533403134-if00
   baud_rate: 921600
+  use_mcu_timestamp: true
+  timeshift_cam_imu: 0.0   # 秒，按图像时刻加偏移查询姿态
 
 camera_calib_save_path: ./camera_calib_images
 handeye_calib_save_path: ./handeye_calib_data

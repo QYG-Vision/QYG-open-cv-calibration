@@ -19,4 +19,6 @@ camera_calib_images/
 camera_calibration.yaml
 handeye_calib_data/
 handeye_calibration.yaml
+timeshift_calibration.yaml
+timeshift_validation.yaml
 MvSDKLog/

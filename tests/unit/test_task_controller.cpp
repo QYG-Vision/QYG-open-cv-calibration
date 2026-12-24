@@ -1,4 +1,5 @@
 #include <gtest/gtest.h>
+#include <array>
 #include <filesystem>
 #include <thread>
 #include <opencv2/imgcodecs.hpp>
@@ -34,6 +35,18 @@ std::string test_config_path() {
     return (std::filesystem::path(TEST_DATA_DIR) / "calibration_test.yaml").string();
 }
 
+// 用两份合法的 24 字节姿态包夹住图像时刻，避免测试依赖缺样时的单位四元数。
+std::chrono::steady_clock::time_point bracket_image(int master) {
+    std::array<unsigned char, 24> frame{};
+    frame.front() = 0xa5;
+    frame.back() = 0x5a;
+    EXPECT_EQ(write(master, frame.data(), frame.size()), 24);
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    auto stamp = std::chrono::steady_clock::now();
+    EXPECT_EQ(write(master, frame.data(), frame.size()), 24);
+    return stamp;
+}
+
 TEST(TaskController, HandeyePreviewHasNoHistoricalCornersAndReportsRealCount) {
     ScratchCwd temp;
     struct Pty {
@@ -52,13 +65,17 @@ TEST(TaskController, HandeyePreviewHasNoHistoricalCornersAndReportsRealCount) {
     controller.drain_commands();
     ASSERT_EQ(controller.snapshot().state, "running");
     EXPECT_FALSE(controller.snapshot().auto_collect);
+    auto unpaired = cv::imread(std::string(TEST_DATA_DIR) + "/handeye_calib_data/image_1.jpg");
+    ASSERT_FALSE(unpaired.empty());
+    controller.render_frame(unpaired, std::chrono::steady_clock::now(), true);
+    EXPECT_EQ(controller.snapshot().sample_count, 0);
     for (int count = 1; count <= 2; ++count) {
         auto img = cv::imread(std::string(TEST_DATA_DIR) + "/handeye_calib_data/image_1.jpg");
         ASSERT_FALSE(img.empty());
-        controller.render_frame(img, std::chrono::steady_clock::now(), true);
+        controller.render_frame(img, bracket_image(pty.master), true);
         EXPECT_EQ(controller.snapshot().sample_count, count);
         cv::Mat blank(img.size(), CV_8UC3, cv::Scalar::all(255));
-        controller.render_frame(blank, std::chrono::steady_clock::now());
+        controller.render_frame(blank, bracket_image(pty.master));
         const auto roi = blank(cv::Rect(0, 160, blank.cols, blank.rows - 160));
         EXPECT_EQ(cv::norm(roi, cv::Mat(roi.size(), roi.type(), cv::Scalar::all(255)), cv::NORM_INF), 0);
         EXPECT_EQ(controller.snapshot().sample_count, count);
@@ -71,6 +88,23 @@ TEST(TaskController, QueuedStartChangesStateOnlyWhenDrained) {
     EXPECT_EQ(controller.snapshot().state, "idle");
     controller.drain_commands();
     EXPECT_EQ(controller.snapshot().state, "running");
+}
+
+TEST(TaskController, RejectsOfflineDynamicCalibrationAndUnvalidatedWriteback) {
+    ScratchCwd temp;
+    auto config = YAML::LoadFile(test_config_path());
+    config["Serial"]["timeshift_cam_imu"] = 0.004;
+    std::ofstream("config.yaml") << config;
+    qd::TaskController controller("config.yaml", temp.scratch.string());
+    controller.set_image_mode(true);
+    controller.enqueue_start(qd::TaskType::timeshift_calibration);
+    controller.drain_commands();
+    ASSERT_EQ(controller.snapshot().state, "failed");
+    EXPECT_FALSE(controller.snapshot().serial_enabled);
+    controller.enqueue_action(qd::TaskAction::accept_timeshift);
+    controller.drain_commands();
+    EXPECT_DOUBLE_EQ(YAML::LoadFile("config.yaml")["Serial"]["timeshift_cam_imu"].as<double>(),
+                     0.004);
 }
 
 TEST(TaskController, MissingHandeyeResultFailsBeforeOpeningSerial) {
@@ -104,7 +138,7 @@ TEST(TaskController, ValidHandeyeResultIsLoadedBeforeValidationFrames) {
     cv::Mat actual(300,1000,CV_8UC3,cv::Scalar::all(255)), expected=actual.clone();
     cv::putText(expected,"Board not detected",{11,35},cv::FONT_HERSHEY_SIMPLEX,.7,{0,0,0},4);
     cv::putText(expected,"Board not detected",{11,35},cv::FONT_HERSHEY_SIMPLEX,.7,{255,255,255},1);
-    controller.render_frame(actual,std::chrono::steady_clock::now());
+    controller.render_frame(actual, bracket_image(pty.master));
     EXPECT_EQ(cv::norm(actual,expected,cv::NORM_INF),0);
 }
 

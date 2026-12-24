@@ -44,7 +44,8 @@ header .info span{color:#6c7086}header .info strong{color:#cdd6f4}
 .status-done{background:#f9e2af;color:#1e1e2e}
 .status-err{background:#f38ba8;color:#1e1e2e}
 
-#left .actions{padding:8px 12px;display:flex;flex-direction:column;gap:4px}
+#left .actions{padding:8px 12px;display:flex;flex-direction:column;gap:4px;position:sticky;
+               bottom:0;background:#181825;margin-top:auto}
 #left .actions button{width:100%;padding:8px;border:none;border-radius:6px;
     font-size:12px;font-weight:600;cursor:pointer}
 .btn-start{background:#a6e3a1;color:#1e1e2e}
@@ -53,7 +54,18 @@ header .info span{color:#6c7086}header .info strong{color:#cdd6f4}
 .btn-start:disabled,.btn-stop:disabled,.btn-recal:disabled{opacity:.4;cursor:not-allowed}
 
 /* ---- center ---- */
-#center{flex:1;display:flex;flex-direction:column;min-width:0;overflow:hidden}
+#center{flex:1;display:flex;flex-direction:column;min-width:0;overflow:auto}
+#guide{flex-shrink:0;padding:12px 16px;background:#242438;border-bottom:1px solid #45475a;
+       font-size:13px;line-height:1.65;color:#cdd6f4}
+#guide strong{font-size:14px;color:#89b4fa}
+#guide p{margin-top:4px}
+#guide .metrics{display:flex;flex-wrap:wrap;gap:6px 18px;margin-top:6px;font-variant-numeric:tabular-nums}
+#guide .good{color:#a6e3a1}
+#guide .attention{color:#f9e2af}
+#guide .bad{color:#f38ba8}
+#guide .steps{font-size:12px;color:#a6adc8;margin-bottom:4px}
+#guide b{color:#cdd6f4}
+#action-bar button[hidden]{display:none}
 #video-area{flex:1;display:flex;flex-direction:column;align-items:center;
             justify-content:center;position:relative;background:#11111b;min-height:300px}
 #video-area img{max-width:100%;max-height:100%;object-fit:contain}
@@ -61,7 +73,7 @@ header .info span{color:#6c7086}header .info strong{color:#cdd6f4}
 .stream-overlay{position:absolute;top:16px;left:12px;font-size:13px;color:#a6e3a1;
                 background:rgba(0,0,0,.6);padding:3px 8px;border-radius:4px}
 
-#action-bar{display:flex;gap:6px;padding:8px 12px;background:#181825;border-top:1px solid #313244;
+#action-bar{position:sticky;bottom:0;display:flex;gap:6px;padding:8px 12px;background:#181825;border-top:1px solid #313244;
             flex-wrap:wrap;align-items:center}
 #action-bar button{padding:6px 14px;border:none;border-radius:6px;
     font-size:12px;font-weight:600;cursor:pointer;background:#45475a;color:#cdd6f4}
@@ -145,6 +157,11 @@ header .info span{color:#6c7086}header .info strong{color:#cdd6f4}
 
 <!-- center -->
 <div id="center">
+  <section id="guide" aria-live="polite">
+    <strong>按顺序完成标定</strong>
+    <p>内参标定与验证 → 手眼标定与验证 → 动态时间偏移标定 → 时间偏移补偿效果验证</p>
+    <p>选择左侧任务查看操作步骤。如果已完成手眼标定，可直接选择动态时间偏移标定。</p>
+  </section>
   <div id="video-area">
     <div class="placeholder" id="video-placeholder">等待视频流连接...</div>
     <img id="stream-img" src="" alt="video" style="display:none">
@@ -158,6 +175,9 @@ header .info span{color:#6c7086}header .info strong{color:#cdd6f4}
     <button class="primary" id="act-compute" onclick="sendAction('compute')" disabled>开始计算</button>
     <span class="sep"></span>
     <button id="act-reset" onclick="sendAction('reset')" disabled>重置统计</button>
+    <button id="act-validate" class="primary" onclick="startValidation()" hidden>开始独立验证</button>
+    <button id="act-write" class="primary" onclick="sendAction('accept_timeshift')" hidden>确认写回偏移</button>
+    <button id="act-discard" onclick="stopTask()" hidden>放弃写回</button>
     <span class="hint" id="hint-text">选择一个任务开始</span>
   </div>
 </div>
@@ -182,6 +202,8 @@ header .info span{color:#6c7086}header .info strong{color:#cdd6f4}
   <details style="margin:0 16px">
     <summary style="font-size:12px;color:#89b4fa;cursor:pointer">高级配置</summary>
     <label>串口设备</label><input id="cfg-serial-port" onchange="cfgChanged()">
+    <label>使用 MCU 姿态发布时间</label><input id="cfg-mcu" type="checkbox" onchange="cfgChanged()">
+    <label>相机到 IMU 偏移 (秒)</label><input id="cfg-shift" type="number" step="any" min="-5" max="5" onchange="cfgChanged()">
     <label>串口波特率</label><input id="cfg-serial-baud" type="number" onchange="cfgChanged()">
     <label>HIK 曝光 (us)</label><input id="cfg-hik-exp" type="number" onchange="cfgChanged()">
     <label>HIK 增益</label><input id="cfg-hik-gain" type="number" step="0.1" onchange="cfgChanged()">
@@ -231,6 +253,8 @@ let currentTask = null;
 let session = {state:'idle',task_type:'',phase:'空闲',auto_collect:false};
 let configDirty = false;
 let knownStream = false;
+let loadedConfig = null;
+let reviewingOffset = false;
 
 const taskDefs = [
   {id:'intrinsic_calibration', name:'内参标定', desc:'采集棋盘图像,计算相机内参矩阵与畸变系数'},
@@ -239,6 +263,8 @@ const taskDefs = [
   {id:'handeye_calibration', name:'手眼标定', desc:'采集手眼数据,计算相机与云台间变换关系'},
   {id:'handeye_validation', name:'手眼验证', desc:'位置一致性验证,评估手眼标定结果质量'},
   {id:'handeye_recalibration', name:'重新手眼标定', desc:'备份旧结果后重新执行手眼标定'},
+  {id:'timeshift_calibration', name:'动态时间偏移标定', desc:'连续摆动云台，估计相机与姿态的时间差'},
+  {id:'timeshift_validation', name:'时间偏移补偿效果验证', desc:'换一段动作，对比补偿前后的角度误差'},
 ];
 
 // ---- toast ----
@@ -268,13 +294,16 @@ function renderTaskList() {
     '<div class="task-card" id="task-'+t.id+'" onclick="selectTask(\''+t.id+'\')">'+
     '<div class="name">'+esc(t.name)+'</div>'+
     '<div class="desc">'+esc(t.desc)+
-      (t.id.startsWith('handeye') ? ' <span title="需要串口">&#128268;</span>' : '')+
+      (/^(handeye|timeshift)/.test(t.id) ? ' <span title="需要串口">&#128268;</span>' : '')+
     '</div>'+
     '<span class="status status-ready">可启动</span></div>'
   ).join('');
 }
 
 function selectTask(id) {
+  if (['running','computing','review_pending'].includes(session.state) && id !== session.task_type) {
+    toast('请先完成或停止当前任务'); return;
+  }
   currentTask = id;
   document.querySelectorAll('.task-card').forEach(c => c.classList.remove('active'));
   const card = document.getElementById('task-'+id);
@@ -296,6 +325,108 @@ function selectTask(id) {
       hint = '启动任务时将自动打开串口';
   }
   document.getElementById('hint-text').textContent = hint;
+  updateGuide();
+}
+
+function startValidation() {
+  selectTask('timeshift_validation');
+  startTask();
+}
+
+// 说明始终跟随所选任务。运行时只展示本轮数据，验证阶段不沿用标定帧。
+function updateGuide() {
+  const active = ['running','computing','review_pending'].includes(session.state);
+  const id = active || !currentTask ? session.task_type : currentTask;
+  if (!id || (!currentTask && session.state === 'idle')) return;
+  const guide = document.getElementById('guide');
+  const timed = id.startsWith('timeshift_');
+  const validation = id === 'timeshift_validation';
+  const same = id === session.task_type && !['idle','stopped'].includes(session.state);
+  const t = session.timing || {};
+  const candidate = t.candidate_ms != null;
+  const review = same && timed && session.state === 'review_pending';
+  const result = same && timed && t.shift_ms != null;
+  const ready = same && (session.allowed_actions || []).includes('compute');
+  const ms = n => Number(n).toFixed(2) + ' ms';
+  const deg = n => Number(n).toFixed(3) + '°';
+  const metric = (ok, label) => '<span class="'+(ok ? 'good' : 'attention')+'">'+label+'</span>';
+  let html = '';
+  if (!timed) {
+    const tips = {
+      intrinsic_calibration:'核对板型、点数和间距。让板覆盖画面中心、边缘与四角，改变远近和倾角。采集后点击「开始计算」，检查误差再确认写回。',
+      intrinsic_validation:'将标定板移到画面各处，观察角点与投影是否重合。边缘偏差明显时补采边缘图像，检查完点击「停止任务」。',
+      handeye_calibration:'固定板和云台底座。左右、上下和斜向改变云台角度，每次停稳再点「采集」。确认样本数增加，覆盖不同俯仰角后点「开始计算」。',
+      handeye_validation:'固定板和底座，改变云台角度并停稳。确认板的世界位置稳定，再点「停止任务」进入动态时间偏移标定。'
+    };
+    const key = id.replace('recalibration','calibration');
+    html = '<strong>'+esc(taskDefs.find(x=>x.id===id)?.name || '')+'</strong><p>'+
+      (id.includes('recalibration') ? '开始时会备份旧结果。' : '')+esc(tips[key] || '')+'</p>';
+  } else {
+    html = '<div class="steps">准备相机和固定板　→　动态标定　→　独立验证　→　确认写回</div>';
+    if (result) {
+      const title = !validation ? '候选偏移 '+ms(t.shift_ms)+'，尚未写入' :
+        review ? '独立验证通过，可以写回 '+ms(t.shift_ms) : esc(session.phase);
+      html += '<strong>'+title+'</strong><div class="metrics">'+
+        '<span>零偏移 '+deg(t.zero_deg)+'</span>'+
+        '<span>原配置（'+ms(t.current_ms)+'） '+deg(t.current_deg)+'</span>'+
+        '<span>本次（'+ms(t.shift_ms)+'） '+deg(t.compensated_deg)+'</span></div>'+
+        '<p>同一段画面中，固定板中心方向的角度均方根误差越小越好。共 '+session.sample_count+' 帧。</p>';
+      if (!validation) {
+        html += '<p class="attention">点击下方「开始独立验证」，换一种摆动节奏再采一段。验证时固定使用这个候选值。</p>';
+      } else if (review) {
+        html += '<p class="good">确认后只更新标定配置 Serial.timeshift_cam_imu（秒）。放弃写回会保留原值。</p>';
+        if (loadedConfig?.Serial?.use_mcu_timestamp && loadedConfig.device === 'HIK')
+          html += '<p>同一采集设置下，ROS 端需单独设置 timestamp_offset = '+
+            (-t.shift_ms / 1000).toFixed(3)+' 秒。</p>';
+      } else if (candidate) {
+        html += '<p class="attention">未写入。误差需比原配置降低超过 5%，且不高于零偏移。检查板是否固定、画面是否清晰，重新验证或重新标定。</p>';
+      } else if (t.current_ms === t.shift_ms) {
+        html += '<p>'+ (t.shift_ms === 0 ? '当前偏移为零。先完成动态标定，再验证候选值。' :
+          t.compensated_deg < t.zero_deg ? '当前配置比零偏移更稳定。' : '当前配置未改善，建议重新动态标定。')+'</p>';
+      }
+    } else if (same && session.state === 'running') {
+      html += '<strong>'+(validation ? '验证 '+ms(t.candidate_ms ?? t.current_ms)+' · 换一种摆动节奏' :
+        '自动采集中 · 建议往复摆动 6～10 秒')+'</strong>'+
+        '<p>只动云台，板和底座不动。左右各约 5°，每秒左右摆动一趟，平滑换向，整块板始终留在画面里。</p>'+
+        '<div class="metrics">'+metric(t.board_visible,t.board_visible?'板清晰':'未识别清晰整板')+
+        metric(t.imu_ready,t.imu_ready?'姿态连续':'姿态缺样')+
+        metric(session.sample_count>=30,'有效帧 '+session.sample_count+'/30')+
+        metric(t.duration_s>=4,t.duration_s.toFixed(1)+'/4 秒')+
+        metric(t.swing_deg>=6,'摆幅 '+t.swing_deg.toFixed(1)+'/6°')+
+        metric(t.turns>=3,'换向 '+t.turns+'/3 次')+'</div>'+
+        '<p class="'+(ready?'good':'attention')+'">'+(ready ?
+          '采集已达标，请点击下方「'+(validation?'对比补偿效果':'计算时间偏移')+'」。' : esc(t.hint))+'</p>';
+    } else if (same && session.state === 'computing') {
+      html += '<strong>'+esc(session.phase)+'</strong>';
+    } else {
+      html += '<strong>'+(validation ? (candidate?'验证候选偏移 '+ms(t.candidate_ms):'单独验证当前配置') :
+        '开始前 · 先确认内参和手眼外参已标定')+'</strong>'+
+        '<p>① 固定标定板和云台底座，板放在画面中间，留出左右摆动的空间。使用实时相机，接好姿态串口。</p>'+
+        '<p>② 点左侧「开始任务」，只摆动云台，连续往复 6～10 秒。全程自动采集，无需停稳按键。</p>'+
+        '<p>③ '+(validation?'换一种节奏，采够后点「对比补偿效果」。单独验证只比较已有偏移与零偏移。':
+          '采够后点「计算时间偏移」，再点「开始独立验证」。验证改善后由你确认写回。')+'</p>';
+      if (loadedConfig?.device === 'HIK' && loadedConfig.HIK?.exposure_time > 5000)
+        html += '<p class="attention">当前海康曝光较长。若摆动时拖影，先补光，再在右侧高级配置试用 1000～2000 µs 曝光，保存后重启工作台。</p>';
+      if (loadedConfig?.Serial && !loadedConfig.Serial.use_mcu_timestamp)
+        html += '<p class="attention">当前按串口接收时间对齐。步兵 Fight 模式请在高级配置启用 MCU 姿态发布时间。</p>';
+    }
+  }
+  if (same && session.error_message) html += '<p class="bad">'+esc(session.error_message)+'</p>';
+  guide.innerHTML = html;
+  document.getElementById('act-validate').hidden = !(result && !validation && candidate);
+  document.getElementById('act-write').hidden = !review;
+  document.getElementById('act-discard').hidden = !review;
+  document.getElementById('act-collect').hidden = timed;
+  document.getElementById('act-skip').hidden = timed;
+  document.getElementById('act-auto').hidden = timed || id !== 'intrinsic_calibration';
+  document.getElementById('act-compute').hidden = timed && !active || review;
+  document.getElementById('act-reset').hidden = timed && !active || review;
+  document.getElementById('act-compute').textContent = !timed ? '开始计算' :
+    validation ? '对比补偿效果' : '计算时间偏移';
+  document.getElementById('act-reset').textContent = timed ? '清空重采' : '重置统计';
+  document.getElementById('btn-recal').disabled = active || !['intrinsic_calibration','handeye_calibration'].includes(id);
+  if (timed) document.getElementById('hint-text').textContent =
+    active && !review ? '仅统计最近 12 秒的有效帧' : '偏移显示为毫秒，配置使用秒';
 }
 
 // ---- API calls ----
@@ -316,6 +447,7 @@ async function fetchConfig() {
 }
 
 function populateConfig(cfg) {
+  loadedConfig = cfg;
   setVal('cfg-device', cfg.device);
   setVal('cfg-pattern', cfg.pattern);
   document.getElementById('cfg-rows').value = cfg.pattern_rows || 8;
@@ -325,11 +457,13 @@ function populateConfig(cfg) {
   document.getElementById('cfg-he-save').value = cfg.handeye_calib_save_path || '';
   if (cfg.Serial) {
     document.getElementById('cfg-serial-port').value = cfg.Serial.port_name || '';
+    document.getElementById('cfg-mcu').checked = !!cfg.Serial.use_mcu_timestamp;
+    document.getElementById('cfg-shift').value = cfg.Serial.timeshift_cam_imu || 0;
     document.getElementById('cfg-serial-baud').value = cfg.Serial.baud_rate || 115200;
   }
   if (cfg.HIK) {
     document.getElementById('cfg-hik-exp').value = cfg.HIK.exposure_time || 2000;
-    document.getElementById('cfg-hik-gain').value = cfg.HIK.gain || 16.9;
+    document.getElementById('cfg-hik-gain').value = cfg.HIK.gain ?? 16.9;
   }
   if (cfg.IMG) {
     document.getElementById('cfg-img-path').value = cfg.IMG.images_path || '';
@@ -360,11 +494,13 @@ async function saveConfig() {
     handeye_calib_save_path: document.getElementById('cfg-he-save').value,
     Serial: {
       port_name: document.getElementById('cfg-serial-port').value,
+      use_mcu_timestamp: document.getElementById('cfg-mcu').checked,
+      timeshift_cam_imu: Number(document.getElementById('cfg-shift').value),
       baud_rate: parseInt(document.getElementById('cfg-serial-baud').value)||115200
     },
     HIK: {
       exposure_time: parseInt(document.getElementById('cfg-hik-exp').value)||2000,
-      gain: parseFloat(document.getElementById('cfg-hik-gain').value)||16.9
+      gain: Number(document.getElementById('cfg-hik-gain').value)
     },
     IMG: {
       images_path: document.getElementById('cfg-img-path').value
@@ -380,13 +516,18 @@ async function saveConfig() {
       headers: {'Content-Type': 'application/json'},
       body: JSON.stringify(cfg)
     });
-    if (r.ok) { configDirty = false; document.getElementById('cfg-save-btn').disabled = true; toast('配置已保存'); }
-    else toast('保存失败');
+    if (r.ok) {
+      await fetchConfig();
+      toast('配置已保存，修改相机设置后请重启工作台');
+    } else toast(await r.text());
   } catch(e) { toast('保存失败: '+e.message); }
 }
 
 async function startTask() {
   if (!currentTask) { toast('请先选择任务'); return; }
+  if (configDirty && currentTask.startsWith('timeshift_')) {
+    toast('请先保存右侧配置再开始'); return;
+  }
   try {
     const r = await fetch('/api/tasks/start', {
       method: 'POST',
@@ -445,6 +586,13 @@ async function reviewAction(action) {
 
 // ---- UI update ----
 function updateUI() {
+  const timingActive = session.task_type?.startsWith('timeshift_') &&
+    ['running','computing','review_pending'].includes(session.state);
+  if (timingActive) currentTask = session.task_type;
+  document.querySelectorAll('#right input,#right select').forEach(el => el.disabled = !!timingActive);
+  document.getElementById('cfg-save-btn').disabled = !!timingActive || !configDirty;
+  if (reviewingOffset && session.state === 'succeeded' && !configDirty) fetchConfig();
+  reviewingOffset = timingActive && session.state === 'review_pending';
   const dot = document.getElementById('dot');
   dot.className = 'dot' + (session.state === 'idle' ? '' : '');
 
@@ -530,7 +678,7 @@ function updateUI() {
   });
 
   // review modal
-  if (session.state === 'review_pending') {
+  if (session.state === 'review_pending' && !timingActive) {
     document.getElementById('review-modal').classList.add('show');
     document.getElementById('new-intrinsics').textContent =
       'camera_matrix: '+JSON.stringify(session.new_camera_matrix)+'\n'+
@@ -542,11 +690,15 @@ function updateUI() {
     document.getElementById('review-modal').classList.remove('show');
   }
 
+  updateGuide();
+
   // results area
   if (session.result_path) {
     document.getElementById('result-area').innerHTML =
       '<div class="result-block"><span class="label">结果文件</span> '+
       '<span class="value">'+esc(session.result_path)+'</span></div>';
+  } else {
+    document.getElementById('result-area').textContent = '';
   }
 
   // logs
@@ -561,6 +713,12 @@ function updateUI() {
 // keyboard shortcuts
 document.body.addEventListener('keydown', e => {
   if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT') return;
+  if (session.task_type?.startsWith('timeshift_')) {
+    if (e.key === 'Escape' && session.allowed_actions.includes('stop')) stopTask();
+    if (e.key === 'c' && session.allowed_actions.includes('compute')) sendAction('compute');
+    if (e.key === 'r' && session.allowed_actions.includes('reset')) sendAction('reset');
+    return;
+  }
   let code;
   if (e.key === 'Escape') code = 27;
   else if (e.key === 'Enter') code = 13;
