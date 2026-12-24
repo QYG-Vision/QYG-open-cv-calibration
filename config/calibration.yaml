@@ -1,6 +1,5 @@
 device: HIK
 calibrateCamera_flags: 0x00080
-# DFvision HC7-240-12.5，7×7 对称圆，直径 12.5 mm，圆心距 25 mm。
 pattern: circles
 pattern_rows: 7
 pattern_cols: 7
@@ -9,7 +8,7 @@ HIK:
   enable_frame_rate: false
   frame_rate: 200
   exposure_time: 50000
-  gain: 0.0
+  gain: 0
   adc_bit_depth: ADCBitDepth_8
   pixel_format: BayerRG8
 UVC:
@@ -22,32 +21,32 @@ UVC:
 IMG:
   images_path: /home/qidian/images
 camera_matrix:
-  - 1775.6613336944117
+  - 2412.5174425738378
   - 0
-  - 716.37828800805573
+  - 711.95246186489692
   - 0
-  - 1775.6203640761844
-  - 552.42843127053504
+  - 2412.1545615698537
+  - 541.57925530859166
   - 0
   - 0
   - 1
 distort_coeffs:
-  - -0.06322176465355521
-  - 0.099452443910839933
-  - 0.00047146051851414567
-  - 0.00056842141363130938
+  - -0.030551530179797462
+  - 0.18614985149890206
+  - -0.00080288492773164088
+  - -0.00054257706031723724
   - 0
 Serial:
-  port_name: /dev/ttyUSB0
+  port_name: /dev/ttyACM0
   baud_rate: 921600
-  use_mcu_timestamp: true  # QD 采样时刻，uint32 ms
-  timeshift_cam_imu: 0.0   # 秒，t_imu = t_cam + shift
+  use_mcu_timestamp: true
+  timeshift_cam_imu: 0
 camera_calib_save_path: ./camera_calib_images
 handeye_calib_save_path: ./handeye_calib_data
 auto_collect_enabled: true
 auto_collect_interval_ms: 50
-auto_collect_param_distance: 0.2
+auto_collect_param_distance: 0.20000000000000001
 auto_collect_param_ranges: [0.7, 0.7, 0.4, 0.5]
 auto_collect_goodenough_samples: 40
 auto_collect_max_chessboard_speed: -1.0
-auto_collect_sharpness_threshold: 40.0
+auto_collect_sharpness_threshold: 40

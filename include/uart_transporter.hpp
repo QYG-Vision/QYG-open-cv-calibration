@@ -36,7 +36,7 @@ public:
      * @param parity 校验位
      */
     UartTransporter(
-        const std::string& device_path = "/dev/ttyUSB0",
+        const std::string& device_path = "/dev/ttyACM0",
         int speed = 921600,
         int flow_ctrl = 0,
         int databits = 8,

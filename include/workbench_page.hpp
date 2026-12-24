@@ -456,7 +456,7 @@ function populateConfig(cfg) {
   document.getElementById('cfg-cam-save').value = cfg.camera_calib_save_path || '';
   document.getElementById('cfg-he-save').value = cfg.handeye_calib_save_path || '';
   if (cfg.Serial) {
-    document.getElementById('cfg-serial-port').value = cfg.Serial.port_name || '/dev/ttyUSB0';
+    document.getElementById('cfg-serial-port').value = cfg.Serial.port_name || '/dev/ttyACM0';
     document.getElementById('cfg-mcu').checked = !!cfg.Serial.use_mcu_timestamp;
     document.getElementById('cfg-shift').value = cfg.Serial.timeshift_cam_imu || 0;
     document.getElementById('cfg-serial-baud').value = cfg.Serial.baud_rate || 921600;
