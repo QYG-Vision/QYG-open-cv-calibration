@@ -25,7 +25,7 @@ struct QdReceiveFrame {
     uint8_t pitch_raw[4]{};            // float32，rad，向下为正，大端
     uint8_t yaw_raw[4]{};              // float32，rad，向左为正，大端
     uint8_t bullet_speed_raw[4]{};     // float32，m/s，大端
-    uint8_t mcu_timestamp_raw[4]{};    // uint32，ms，大端
+    uint8_t mcu_timestamp_raw[4]{};    // 同次姿态解算的发布时间，uint32 ms，大端
     uint8_t check_byte{0};             // 预留校验位
     uint8_t tail_byte{0x5A};           // 帧尾 0x5A
 };

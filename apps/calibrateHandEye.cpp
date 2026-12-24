@@ -6,6 +6,7 @@
 #include <memory>
 #include <opencv2/core/mat.hpp>
 #include <opencv2/highgui.hpp>
+#include <opencv2/imgproc.hpp>
 #include <string>
 #include <vector>
 #include "web_viewer.hpp"
@@ -94,7 +95,6 @@ int main(int argc, char* argv[]) try {
 
     // namedWindow("手眼标定");
     std::chrono::steady_clock::time_point timestamp;
-    Eigen::Quaterniond q;
     std::cout << "开始标定，按 'c' 键开始计算标定参数，按 's' 键采集数据，按 'ESC' 键退出"
               << std::endl;
     qd::WebViewer viewer(8080);
@@ -105,13 +105,13 @@ int main(int argc, char* argv[]) try {
         Mat img;
         device->read(img, timestamp);
         stats.tickCapture(!img.empty());
-        q = protocol_->read(timestamp);
 
         // 检查图像
         if (img.empty()) {
             cout << "image is empty" << endl;
             continue;
         }
+        const auto q = protocol_->read_aligned(timestamp);
 
 
         // 处理键盘输入
@@ -131,8 +131,13 @@ int main(int argc, char* argv[]) try {
         }
 
         bool enable_collect = (key == 's');
-        calibrate_.collect_handeye(img, q, enable_collect);
-        calibrate_.display_rpy(img, q); // 可视化角度
+        if (q) {
+            calibrate_.collect_handeye(img, *q, enable_collect);
+            calibrate_.display_rpy(img, *q); // 可视化角度
+        } else {
+            cv::putText(img, "IMU sync unavailable", {20, 40}, cv::FONT_HERSHEY_SIMPLEX,
+                        0.8, cv::Scalar(0, 0, 255), 2);
+        }
 
         stats.tickPublish(img.cols, img.rows);
         viewer.imshow("手眼标定", img);

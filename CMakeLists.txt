@@ -14,13 +14,19 @@ find_package(Eigen3 REQUIRED)
 find_package(fmt REQUIRED)
 find_package(Threads REQUIRED)
 # 源文件
-aux_source_directory(${CMAKE_CURRENT_SOURCE_DIR}/src SRC_LIST)
+file(GLOB SRC_LIST CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp")
 
 # 公共库：避免在多个可执行文件中重复编译 src 下源码
 add_library(calibration_core STATIC ${SRC_LIST})
+# 在主工程中直接编译同一份无 ROS 依赖的同步器。独立检出标定仓库时使用随附副本。
+set(TIMING_INCLUDE "${PROJECT_SOURCE_DIR}/../src/rm_utils/include")
+if(NOT EXISTS "${TIMING_INCLUDE}/rm_utils/time_synchronizer.hpp")
+    set(TIMING_INCLUDE "${PROJECT_SOURCE_DIR}/standalone")
+endif()
 target_include_directories(calibration_core
   PUBLIC
     ${PROJECT_SOURCE_DIR}/include
+    ${TIMING_INCLUDE}
     ${OpenCV_INCLUDE_DIRS}
     ${EIGEN3_INCLUDE_DIR}
     ${CMAKE_CURRENT_SOURCE_DIR}/hikSDK/include
