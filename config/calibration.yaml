@@ -7,7 +7,7 @@ square_size: 25
 HIK:
   enable_frame_rate: false
   frame_rate: 200
-  exposure_time: 50000
+  exposure_time: 3000
   gain: 0
   adc_bit_depth: ADCBitDepth_8
   pixel_format: BayerRG8
