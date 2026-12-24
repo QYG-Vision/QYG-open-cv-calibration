@@ -7,9 +7,9 @@
 
 /**
  * @file qd_protocol.hpp
- * @brief QD 串口协议（24 字节定长帧，与主工程 float_protocol.hpp 一致）。
+ * @brief QD 串口协议（32 字节定长帧，infantry-cwr）。
  *
- * 帧头 `0xFF`，帧尾 `0x0D`；多字节字段按大端序传输；`check_byte` 为预留位，
+ * 帧头 `0xFE`，帧尾 `0x0D`；多字节字段按大端序传输；第 31 字节为姿态年龄，
  * 同时检查模式范围和所有浮点字段的有限性。
  * 角度为 IEEE 754 float32 弧度，pitch 向下为正，直接用于 odom -> gimbal_link 姿态。
  */
@@ -17,29 +17,33 @@
 namespace qd::qdproto {
 
 #pragma pack(push, 1)
-/** @brief QD 电控回传的 24 字节线路帧；多字节字段保留为大端字节数组。 */
+/** @brief QD 电控回传的 32 字节线路帧；多字节字段保留为大端字节数组。 */
 struct QdReceiveFrame {
-    uint8_t header{0xFF};              // 帧头 0xFF
+    uint8_t header{0xFE};              // 帧头 0xFE
     uint8_t mode{0};                   // 视觉任务和敌方颜色
     uint8_t roll_raw[4]{};             // float32，rad，大端
     uint8_t pitch_raw[4]{};            // float32，rad，向下为正，大端
     uint8_t yaw_raw[4]{};              // float32，rad，向左为正，大端
     uint8_t bullet_speed_raw[4]{};     // float32，m/s，大端
     uint8_t mcu_timestamp_raw[4]{};    // uint32，ms，大端
-    uint8_t check_byte{0};             // 预留校验位
+    uint8_t yaw_velocity_raw[4]{};     // 实际偏航角速度，rad/s
+    uint8_t pitch_velocity_raw[4]{};   // 实际俯仰角速度，rad/s
+    uint8_t yaw_age{0};               // 高位标记年龄编码，0xFF 表示姿态无效
     uint8_t tail_byte{0x0D};           // 帧尾 0x0D
 };
 #pragma pack(pop)
 
-static_assert(sizeof(QdReceiveFrame) == 24, "QD receive frame must be 24 bytes");
+static_assert(sizeof(QdReceiveFrame) == 32, "QD receive frame must be 32 bytes");
 static_assert(offsetof(QdReceiveFrame, mode) == 1, "Invalid mode offset");
 static_assert(offsetof(QdReceiveFrame, roll_raw) == 2, "Invalid roll offset");
 static_assert(offsetof(QdReceiveFrame, pitch_raw) == 6, "Invalid pitch offset");
 static_assert(offsetof(QdReceiveFrame, yaw_raw) == 10, "Invalid yaw offset");
 static_assert(offsetof(QdReceiveFrame, bullet_speed_raw) == 14, "Invalid bullet_speed offset");
 static_assert(offsetof(QdReceiveFrame, mcu_timestamp_raw) == 18, "Invalid mcu_timestamp offset");
-static_assert(offsetof(QdReceiveFrame, check_byte) == 22, "Invalid check_byte offset");
-static_assert(offsetof(QdReceiveFrame, tail_byte) == 23, "Invalid tail_byte offset");
+static_assert(offsetof(QdReceiveFrame, yaw_velocity_raw) == 22);
+static_assert(offsetof(QdReceiveFrame, pitch_velocity_raw) == 26);
+static_assert(offsetof(QdReceiveFrame, yaw_age) == 30);
+static_assert(offsetof(QdReceiveFrame, tail_byte) == 31, "Invalid tail_byte offset");
 
 /** @brief 与主工程 TF 同号的云台反馈；角度为 rad，弹速为 m/s，时间戳为 ms。 */
 struct GimbalFeedbackRadians {
@@ -49,6 +53,14 @@ struct GimbalFeedbackRadians {
     float bullet_speed{0.0F};
     uint32_t mcu_timestamp{0};
     uint8_t mode{0};
+    float yaw_actual_vel_rad_s{0.0F};
+    float pitch_actual_vel_rad_s{0.0F};
+    uint8_t yaw_age{0};
+
+    /** @brief 判断已通过协议校验的反馈是否可用于姿态插值。
+     * @return 年龄超限或姿态无效时返回 false。
+     */
+    bool pose_valid() const { return yaw_age != 0xFF; }
 };
 
 /**
@@ -59,17 +71,17 @@ struct GimbalFeedbackRadians {
 GimbalFeedbackRadians decode_gimbal_feedback(const QdReceiveFrame& frame);
 
 /**
- * @brief 校验帧头尾、长度、mode 0～5 及全部浮点字段有限性。
- * @param data 以帧头 0xFF 开头的缓冲区。
+ * @brief 校验帧头尾、长度、mode 0～5、年龄编码及全部浮点字段有限性。
+ * @param data 以帧头 0xFE 开头的缓冲区。
  * @param length 缓冲区长度。
- * @return 首个 24 字节通过校验时返回回传帧，否则返回空值。
+ * @return 首个 32 字节通过校验时返回回传帧，否则返回空值。
  */
 std::optional<QdReceiveFrame> parse_receive_frame(const uint8_t* data, size_t length);
 
 /**
  * @brief 从可能包含噪声和分片数据的字节流中提取 QD 回传帧。
  * @details 对齐 QD 工程 FixedPacketTool 的同步策略：滑动窗口检查
- *          `buf[i] == 0xFF && buf[i+23] == 0x0D`，并校验载荷；缓存上限 4096 字节，
+ *          `buf[i] == 0xFE && buf[i+31] == 0x0D`，并校验载荷；缓存上限 4096 字节，
  *          超限时保留尾部 1024 字节。
  */
 class QdStreamParser {

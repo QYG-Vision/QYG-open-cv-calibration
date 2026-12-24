@@ -1,5 +1,6 @@
 device: HIK
 calibrateCamera_flags: 0x00080
+# DFvision HC7-240-12.5，7×7 对称圆，直径 12.5 mm，圆心距 25 mm。
 pattern: circles
 pattern_rows: 7
 pattern_cols: 7
@@ -37,7 +38,7 @@ distort_coeffs:
   - 0.00056842141363130938
   - 0
 Serial:
-  port_name: /dev/serial/by-id/usb-1a86_USB_Serial-if00-port0
+  port_name: /dev/ttyUSB0
   baud_rate: 921600
   use_mcu_timestamp: true  # QD 采样时刻，uint32 ms
   timeshift_cam_imu: 0.0   # 秒，t_imu = t_cam + shift

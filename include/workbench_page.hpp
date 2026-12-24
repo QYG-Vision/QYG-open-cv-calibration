@@ -10,7 +10,7 @@ static const char* WORKBENCH_PAGE = R"html(<!DOCTYPE html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>标定工作台</title>
+<title>轮腿标定工作台</title>
 <style>
 *{margin:0;padding:0;box-sizing:border-box}
 body{background:#1e1e2e;color:#cdd6f4;font-family:system-ui,-apple-system,sans-serif;
@@ -134,7 +134,7 @@ header .info span{color:#6c7086}header .info strong{color:#cdd6f4}
 <body tabindex="0">
 
 <header>
-  <h1><span class="dot" id="dot"></span>标定工作台</h1>
+  <h1><span class="dot" id="dot"></span>轮腿标定工作台</h1>
   <div class="info">
     <span>设备</span><strong id="hdr-device">--</strong>
     <span>阶段</span><strong id="hdr-phase">空闲</strong>
@@ -167,6 +167,7 @@ header .info span{color:#6c7086}header .info strong{color:#cdd6f4}
     <img id="stream-img" src="" alt="video" style="display:none">
     <div class="stream-overlay" id="stream-hud" style="display:none"></div>
   </div>
+  <div id="serial-feedback" hidden style="padding:6px 12px;font-size:12px;line-height:1.6"></div>
   <div id="action-bar">
     <button id="act-collect" onclick="sendAction('collect')" disabled>采集</button>
     <button id="act-auto" onclick="sendAction('toggle_auto_collect')" disabled>自动采集</button>
@@ -189,18 +190,20 @@ header .info span{color:#6c7086}header .info strong{color:#cdd6f4}
   <select id="cfg-device" onchange="cfgChanged()">
     <option value="HIK">HIK</option><option value="UVC">UVC</option><option value="IMG">IMG</option>
   </select>
+  <p>DFvision HC7-240-12.5 使用 7×7 对称圆，圆心距 25 mm，圆直径 12.5 mm。</p>
   <label>标定板类型</label>
   <select id="cfg-pattern" onchange="cfgChanged()">
     <option value="chessboard">棋盘格</option><option value="circles">对称圆</option><option value="acircles">非对称圆</option>
   </select>
-  <label>内角点数 (行)</label><input id="cfg-rows" type="number" onchange="cfgChanged()">
-  <label>内角点数 (列)</label><input id="cfg-cols" type="number" onchange="cfgChanged()">
-  <label>方格边长 (mm)</label><input id="cfg-square" type="number" step="0.1" onchange="cfgChanged()">
+  <label>圆心或内角点数 (行)</label><input id="cfg-rows" type="number" onchange="cfgChanged()">
+  <label>圆心或内角点数 (列)</label><input id="cfg-cols" type="number" onchange="cfgChanged()">
+  <label>圆心距或方格边长 (mm)</label><input id="cfg-square" type="number" step="0.1" onchange="cfgChanged()">
   <label>采集图像保存路径</label><input id="cfg-cam-save" onchange="cfgChanged()">
   <label>手眼数据保存路径</label><input id="cfg-he-save" onchange="cfgChanged()">
 
   <details style="margin:0 16px">
     <summary style="font-size:12px;color:#89b4fa;cursor:pointer">高级配置</summary>
+    <p>轮腿反馈 · 32 字节 · 0xFE → 0x0D · 单 yaw</p>
     <label>串口设备</label><input id="cfg-serial-port" onchange="cfgChanged()">
     <label>使用 MCU 采样时间</label><input id="cfg-mcu" type="checkbox" onchange="cfgChanged()">
     <label>相机到 IMU 偏移 (秒)</label><input id="cfg-shift" type="number" step="any" min="-5" max="5" onchange="cfgChanged()">
@@ -257,7 +260,7 @@ let loadedConfig = null;
 let reviewingOffset = false;
 
 const taskDefs = [
-  {id:'intrinsic_calibration', name:'内参标定', desc:'采集棋盘图像,计算相机内参矩阵与畸变系数'},
+  {id:'intrinsic_calibration', name:'内参标定', desc:'采集标定板图像,计算相机内参矩阵与畸变系数'},
   {id:'intrinsic_validation', name:'内参验证', desc:'实时显示重投影误差,验证当前内参精度'},
   {id:'intrinsic_recalibration', name:'重新内参标定', desc:'备份旧结果后重新执行内参标定'},
   {id:'handeye_calibration', name:'手眼标定', desc:'采集手眼数据,计算相机与云台间变换关系'},
@@ -354,7 +357,7 @@ function updateGuide() {
   if (!timed) {
     const tips = {
       intrinsic_calibration:'核对板型、点数和间距。让板覆盖画面中心、边缘与四角，改变远近和倾角。采集后点击「开始计算」，检查误差再确认写回。',
-      intrinsic_validation:'将标定板移到画面各处，观察角点与投影是否重合。边缘偏差明显时补采边缘图像，检查完点击「停止任务」。',
+      intrinsic_validation:'将标定板移到画面各处，观察检测点与投影是否重合。边缘偏差明显时补采边缘图像，检查完点击「停止任务」。',
       handeye_calibration:'固定板和云台底座。左右、上下和斜向改变云台角度，每次停稳再点「采集」。确认样本数增加，覆盖不同俯仰角后点「开始计算」。',
       handeye_validation:'固定板和底座，改变云台角度并停稳。确认板的世界位置稳定，再点「停止任务」进入动态时间偏移标定。'
     };
@@ -446,17 +449,17 @@ async function fetchConfig() {
 function populateConfig(cfg) {
   loadedConfig = cfg;
   setVal('cfg-device', cfg.device);
-  setVal('cfg-pattern', cfg.pattern);
-  document.getElementById('cfg-rows').value = cfg.pattern_rows || 8;
-  document.getElementById('cfg-cols').value = cfg.pattern_cols || 8;
-  document.getElementById('cfg-square').value = cfg.square_size || 35;
+  setVal('cfg-pattern', cfg.pattern || 'circles');
+  document.getElementById('cfg-rows').value = cfg.pattern_rows || 7;
+  document.getElementById('cfg-cols').value = cfg.pattern_cols || 7;
+  document.getElementById('cfg-square').value = cfg.square_size || 25;
   document.getElementById('cfg-cam-save').value = cfg.camera_calib_save_path || '';
   document.getElementById('cfg-he-save').value = cfg.handeye_calib_save_path || '';
   if (cfg.Serial) {
-    document.getElementById('cfg-serial-port').value = cfg.Serial.port_name || '';
+    document.getElementById('cfg-serial-port').value = cfg.Serial.port_name || '/dev/ttyUSB0';
     document.getElementById('cfg-mcu').checked = !!cfg.Serial.use_mcu_timestamp;
     document.getElementById('cfg-shift').value = cfg.Serial.timeshift_cam_imu || 0;
-    document.getElementById('cfg-serial-baud').value = cfg.Serial.baud_rate || 115200;
+    document.getElementById('cfg-serial-baud').value = cfg.Serial.baud_rate || 921600;
   }
   if (cfg.HIK) {
     document.getElementById('cfg-hik-exp').value = cfg.HIK.exposure_time || 2000;
@@ -484,16 +487,16 @@ async function saveConfig() {
   const cfg = {
     device: document.getElementById('cfg-device').value,
     pattern: document.getElementById('cfg-pattern').value,
-    pattern_rows: parseInt(document.getElementById('cfg-rows').value)||8,
-    pattern_cols: parseInt(document.getElementById('cfg-cols').value)||8,
-    square_size: parseFloat(document.getElementById('cfg-square').value)||35,
+    pattern_rows: parseInt(document.getElementById('cfg-rows').value)||7,
+    pattern_cols: parseInt(document.getElementById('cfg-cols').value)||7,
+    square_size: parseFloat(document.getElementById('cfg-square').value)||25,
     camera_calib_save_path: document.getElementById('cfg-cam-save').value,
     handeye_calib_save_path: document.getElementById('cfg-he-save').value,
     Serial: {
       port_name: document.getElementById('cfg-serial-port').value,
       use_mcu_timestamp: document.getElementById('cfg-mcu').checked,
       timeshift_cam_imu: Number(document.getElementById('cfg-shift').value),
-      baud_rate: parseInt(document.getElementById('cfg-serial-baud').value)||115200
+      baud_rate: parseInt(document.getElementById('cfg-serial-baud').value)||921600
     },
     HIK: {
       exposure_time: parseInt(document.getElementById('cfg-hik-exp').value)||2000,
@@ -611,6 +614,25 @@ function updateUI() {
     serEl.textContent = '未启用';
     serEl.style.color = '#6c7086';
     serEl.title = '';
+  }
+
+  const panel = document.getElementById('serial-feedback');
+  panel.hidden = st !== 'open';
+  if (!panel.hidden) {
+    serEl.title = '';
+    const f = session.feedback;
+    const label = 'Infantry-CWR · 32 B · ';
+    if (!f) {
+      panel.textContent = label + '等待合法反馈帧';
+    } else {
+      const deg = x => (x * 180 / Math.PI).toFixed(2) + '°';
+      const age = f.age === 0 ? '未提供' : (f.age & 127) + ' ms';
+      panel.textContent = label + '最近一帧 MCU ' + f.tick + ' ms · ' +
+        (f.valid ? '姿态有效 · 组包年龄 ' + age : '姿态无效或超龄，已跳过') +
+        ' · Yaw / Pitch / Roll ' + [f.yaw, f.pitch, f.roll].map(deg).join(' / ') +
+        ' · Yaw / Pitch 角速度 ' + f.yaw_rate.toFixed(2) + ' / ' +
+        f.pitch_rate.toFixed(2) + ' rad/s';
+    }
   }
 
   // stream

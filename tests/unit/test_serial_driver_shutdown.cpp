@@ -20,12 +20,12 @@ namespace {
 
 constexpr auto CHILD_EXIT_TIMEOUT = std::chrono::milliseconds(600);
 
-// 24 字节回传帧：大端 float32，角度直接使用 rad。
-std::array<uint8_t, 24> make_frame(float yaw_radians, float pitch_radians = 0.0F,
+// 32 字节回传帧：大端 float32，角度直接使用 rad。
+std::array<uint8_t, 32> make_frame(float yaw_radians, float pitch_radians = 0.0F,
                                   float roll_radians = 0.0F) {
-    std::array<uint8_t, 24> frame{};
-    frame[0] = 0xFF;
-    frame[23] = 0x0D;
+    std::array<uint8_t, 32> frame{};
+    frame[0] = 0xFE;
+    frame[31] = 0x0D;
     const auto put_float = [&frame](size_t offset, float value) {
         uint32_t bits;
         std::memcpy(&bits, &value, sizeof(bits));
@@ -189,6 +189,19 @@ TEST_F(SerialDriverShutdownTest, UsesAllThreeRadiansWithoutPitchSignInversion) {
     EXPECT_GT(std::abs(actual.dot(expected)), 1.0 - 1e-12);
 }
 
+TEST_F(SerialDriverShutdownTest, InvalidAgeOnlyUpdatesDiagnostics) {
+    Serial_driver driver(config_path_.string());
+    auto frame = make_frame(1.0F);
+    frame[30] = 0xFF;
+    ASSERT_EQ(write(master_fd_, frame.data(), frame.size()), static_cast<ssize_t>(frame.size()));
+    for (int i = 0; i < 50 && !driver.latest_feedback(); ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    const auto fb = driver.latest_feedback();
+    ASSERT_TRUE(fb);
+    EXPECT_FALSE(fb->pose_valid());
+    EXPECT_TRUE(driver.pose_history().latest().isApprox(Eigen::Quaterniond::Identity()));
+}
+
 TEST_F(SerialDriverShutdownTest, SkipsInvalidFrameAndReadsFollowingValidFeedback) {
     Serial_driver driver(config_path_.string());
     auto bad = make_frame(1.0F);
@@ -225,6 +238,9 @@ TEST(PoseTimeline, BatchWrapDuplicateReorderAndRepeatedQueries) {
     history.push(rx + 150ms, 160, b);
     EXPECT_FALSE(history.sample(rx + 70ms));
     history.push(rx + 160ms, 0, a);
+    history.push(rx + 2s, 0, b);
+    EXPECT_FALSE(history.sample(rx + 2s));
+    EXPECT_TRUE(history.latest().isApprox(a));
     EXPECT_FALSE(history.sample(rx));
 }
 
@@ -235,11 +251,11 @@ TEST_F(SerialDriverShutdownTest, AppliesNegativeShiftToBatchedMcuSamples) {
     auto first = make_frame(0);
     auto second = make_frame(1);
     second[21] = 80;
-    std::array<uint8_t, 48> batch{};
+    std::array<uint8_t, 64> batch{};
     std::copy(first.begin(), first.end(), batch.begin());
-    std::copy(second.begin(), second.end(), batch.begin()+24);
+    std::copy(second.begin(), second.end(), batch.begin() + first.size());
     auto now = std::chrono::steady_clock::now();
-    ASSERT_EQ(write(master_fd_, batch.data(), batch.size()), 48);
+    ASSERT_EQ(write(master_fd_, batch.data(), batch.size()), 64);
     auto q = driver.read_aligned(now);
     ASSERT_TRUE(q);
     EXPECT_NEAR(q->angularDistance(Eigen::Quaterniond::Identity()), 0.5, 0.2);

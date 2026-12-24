@@ -89,9 +89,9 @@ std::string ConfigManager::to_json() const {
     js << "\"device\": " << yaml_to_json_str(cfg, "device") << ",";
     js << "\"calibrateCamera_flags\": " << yaml_to_json_str(cfg, "calibrateCamera_flags") << ",";
     js << "\"pattern\": " << yaml_to_json_str(cfg, "pattern") << ",";
-    js << "\"pattern_rows\": " << (cfg["pattern_rows"] ? cfg["pattern_rows"].as<std::string>() : "8") << ",";
-    js << "\"pattern_cols\": " << (cfg["pattern_cols"] ? cfg["pattern_cols"].as<std::string>() : "8") << ",";
-    js << "\"square_size\": " << (cfg["square_size"] ? cfg["square_size"].as<std::string>() : "35") << ",";
+    js << "\"pattern_rows\": " << (cfg["pattern_rows"] ? cfg["pattern_rows"].as<std::string>() : "7") << ",";
+    js << "\"pattern_cols\": " << (cfg["pattern_cols"] ? cfg["pattern_cols"].as<std::string>() : "7") << ",";
+    js << "\"square_size\": " << (cfg["square_size"] ? cfg["square_size"].as<std::string>() : "25") << ",";
 
     // HIK
     js << "\"HIK\": {";
@@ -139,7 +139,7 @@ std::string ConfigManager::to_json() const {
         js << "\"use_mcu_timestamp\": " << (s["use_mcu_timestamp"].as<bool>(false) ? "true" : "false") << ",";
         js << "\"timeshift_cam_imu\": " << std::setprecision(17)
            << s["timeshift_cam_imu"].as<double>(0.0) << ",";
-        js << "\"baud_rate\": " << (s["baud_rate"] ? s["baud_rate"].as<std::string>() : "115200");
+        js << "\"baud_rate\": " << (s["baud_rate"] ? s["baud_rate"].as<std::string>() : "921600");
     }
     js << "},";
 

@@ -86,6 +86,7 @@ struct TaskSnapshot {
     bool serial_enabled = false;
     std::string serial_status = "closed";
     std::string serial_error_message;
+    std::optional<qd::qdproto::GimbalFeedbackRadians> feedback;
 
     // 时间偏移标定和独立验证共用的实时数据。
     calibrate::MotionProgress motion;

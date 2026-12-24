@@ -112,6 +112,16 @@ std::string TaskSnapshot::to_json() const {
         js << auto_progress[i];
     }
     js << "],";
+    if (feedback) {
+        const auto& fb = *feedback;
+        js << "\"feedback\":{\"tick\":" << fb.mcu_timestamp
+           << ",\"age\":" << static_cast<unsigned>(fb.yaw_age)
+           << ",\"valid\":" << (fb.pose_valid() ? "true" : "false")
+           << ",\"roll\":" << fb.roll_radians << ",\"pitch\":" << fb.pitch_radians
+           << ",\"yaw\":" << fb.yaw_radians
+           << ",\"yaw_rate\":" << fb.yaw_actual_vel_rad_s
+           << ",\"pitch_rate\":" << fb.pitch_actual_vel_rad_s << "},";
+    }
     js << "\"serial_required\": " << (serial_required ? "true" : "false") << ",";
     js << "\"serial_enabled\": " << (serial_enabled ? "true" : "false") << ",";
     js << "\"serial_status\": \"" << serial_status << "\",";
@@ -694,6 +704,7 @@ TaskSnapshot TaskController::build_snapshot() const {
     snap.serial_required = is_handeye_task(task_type_) || is_timing_task(task_type_);
     snap.serial_enabled = (serial_ != nullptr);
     snap.serial_status = serial_status_;
+    if (serial_) snap.feedback = serial_->latest_feedback();
     snap.serial_error_message = serial_error_message_;
     snap.has_new_intrinsics = has_new_intrinsics_;
     snap.new_camera_matrix_json = has_new_intrinsics_ ? matx33_to_json(new_camera_matrix_) : "[]";

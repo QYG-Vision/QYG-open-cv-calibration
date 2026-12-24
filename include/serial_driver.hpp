@@ -38,6 +38,15 @@ public:
     /// @brief 在串口锁内复制未叠加配置偏移的姿态历史。
     /// @return 同一时间基准下的姿态快照，供动态标定在锁外重复查询。
     qd::PoseTimeline pose_history();
+
+    /**
+     * @brief 在串口锁内复制最近一帧诊断数据。
+     * @return 最近通过协议校验的反馈，尚未收帧时为空。
+     */
+    std::optional<qd::qdproto::GimbalFeedbackRadians> latest_feedback() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return feedback_;
+    }
     /**
      * @brief 欧拉角转四元数（弧度制，与主工程 TF 同号）
      * @param roll 横滚角（rad）
@@ -49,6 +58,7 @@ public:
 
 private:
     qd::PoseTimeline timeline_;
+    std::optional<qd::qdproto::GimbalFeedbackRadians> feedback_;
     std::mutex mutex_;
     std::condition_variable ready_;
     bool use_mcu_{};

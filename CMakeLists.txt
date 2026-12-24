@@ -97,6 +97,11 @@ if(BUILD_TESTING)
     set(TEST_DATA_DIR ${CMAKE_CURRENT_SOURCE_DIR}/tests/data)
 
     # ----- 单元测试 -----
+    add_executable(test_hik_timestamp tests/unit/test_hik_timestamp.cpp)
+    target_include_directories(test_hik_timestamp PRIVATE ${PROJECT_SOURCE_DIR}/include)
+    target_link_libraries(test_hik_timestamp PRIVATE gtest_main)
+    gtest_discover_tests(test_hik_timestamp)
+
     add_executable(test_handeye_result tests/unit/test_handeye_result.cpp)
     target_link_libraries(test_handeye_result PRIVATE gtest_main calibration_core)
     gtest_discover_tests(test_handeye_result)
@@ -130,7 +135,7 @@ if(BUILD_TESTING)
     target_link_libraries(test_qyg_protocol PRIVATE gtest_main calibration_core)
     gtest_discover_tests(test_qyg_protocol)
 
-    # QD 串口协议（24 字节大端 float32 帧，标定工具当前使用的协议）
+    # 轮腿串口协议（32 字节大端 float32 帧，标定工具当前使用的协议）
     add_executable(test_qd_protocol tests/unit/test_qd_protocol.cpp)
     target_include_directories(test_qd_protocol PRIVATE ${PROJECT_SOURCE_DIR}/include)
     target_link_libraries(test_qd_protocol PRIVATE gtest_main calibration_core)

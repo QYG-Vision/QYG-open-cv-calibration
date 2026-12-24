@@ -33,11 +33,14 @@ GimbalFeedbackRadians decode_gimbal_feedback(const QdReceiveFrame& frame) {
         read_float(frame.bullet_speed_raw),
         read_u32(frame.mcu_timestamp_raw),
         frame.mode,
+        read_float(frame.yaw_velocity_raw),
+        read_float(frame.pitch_velocity_raw),
+        frame.yaw_age,
     };
 }
 
 std::optional<QdReceiveFrame> parse_receive_frame(const uint8_t* data, size_t length) {
-    if (data == nullptr || length < sizeof(QdReceiveFrame) || data[0] != 0xFF
+    if (data == nullptr || length < sizeof(QdReceiveFrame) || data[0] != 0xFE
         || data[sizeof(QdReceiveFrame) - 1] != 0x0D || data[1] > 5) {
         return std::nullopt;
     }
@@ -45,7 +48,10 @@ std::optional<QdReceiveFrame> parse_receive_frame(const uint8_t* data, size_t le
     std::memcpy(&frame, data, sizeof(frame));
     const auto feedback = decode_gimbal_feedback(frame);
     if (!std::isfinite(feedback.roll_radians) || !std::isfinite(feedback.pitch_radians)
-        || !std::isfinite(feedback.yaw_radians) || !std::isfinite(feedback.bullet_speed)) {
+        || !std::isfinite(feedback.yaw_radians) || !std::isfinite(feedback.bullet_speed)
+        || !std::isfinite(feedback.yaw_actual_vel_rad_s)
+        || !std::isfinite(feedback.pitch_actual_vel_rad_s)
+        || (frame.yaw_age != 0 && frame.yaw_age < 0x80)) {
         return std::nullopt;
     }
     return frame;
@@ -64,9 +70,9 @@ void QdStreamParser::append(const uint8_t* data, size_t length) {
 std::optional<QdReceiveFrame> QdStreamParser::pop_frame() {
     constexpr size_t kFrameSize = sizeof(QdReceiveFrame);
     while (buffer_.size() >= kFrameSize) {
-        // 滑动窗口：帧头 0xFF，帧尾 0x0D 必须恰好相隔 23 字节。
+        // 滑动窗口：帧头 0xFE，帧尾 0x0D 必须恰好相隔 31 字节。
         const auto head =
-            std::find(buffer_.begin(), buffer_.end() - kFrameSize + 1, static_cast<uint8_t>(0xFF));
+            std::find(buffer_.begin(), buffer_.end() - kFrameSize + 1, static_cast<uint8_t>(0xFE));
         if (head == buffer_.end() - kFrameSize + 1) {
             break;
         }
@@ -82,7 +88,7 @@ std::optional<QdReceiveFrame> QdStreamParser::pop_frame() {
         // 帧尾或载荷不合法，丢弃此候选帧头及前面的噪声，继续搜索。
         buffer_.erase(buffer_.begin(), head + 1);
     }
-    // 未找到完整帧：保留尾部可能包含帧头的最后 23 字节，丢弃其余。
+    // 未找到完整帧：保留尾部可能包含帧头的最后 31 字节，丢弃其余。
     const size_t keep = std::min(buffer_.size(), kFrameSize - 1);
     buffer_.erase(buffer_.begin(), buffer_.end() - static_cast<long>(keep));
     return std::nullopt;

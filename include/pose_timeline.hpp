@@ -20,8 +20,10 @@ public:
             poses_.push_back({rx, q});
         } else {
             const uint32_t delta = *tick - last_tick_; // 模 2^32，允许自然回绕
+            // 电控可能长时间重发同一快照，不能在超时后重新给旧姿态打戳。
+            if (!poses_.empty() && delta == 0) return;
             if (!poses_.empty() && rx - last_rx_ <= seconds(1)) {
-                if (delta == 0 || (delta > 0x80000000u && last_tick_ - *tick <= 100))
+                if (delta > 0x80000000u && last_tick_ - *tick <= 100)
                     return;
                 if (delta > 1000)
                     poses_.clear();

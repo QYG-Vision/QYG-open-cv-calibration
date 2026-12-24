@@ -40,7 +40,7 @@ Serial_driver::Serial_driver(const std::string& config_path) {
         throw std::runtime_error("serial open failed: " + port_name);
     }
 
-    // 24 字节协议直接传输弧度；与主工程 setRPY(roll, pitch, yaw) 同号。
+    // 32 字节协议直接传输弧度；与主工程 setRPY(roll, pitch, yaw) 同号。
     // pitch 向下为正，不能再沿用旧协议的取负和度转弧度逻辑。
     daemon_thread_ = std::thread([this]() {
         while (running_) {
@@ -52,6 +52,9 @@ Serial_driver::Serial_driver(const std::string& config_path) {
                 std::lock_guard<std::mutex> lock(mutex_);
                 while (auto frame = qd_parser_.pop_frame()) {
                     const auto fb = qd::qdproto::decode_gimbal_feedback(*frame);
+                    feedback_ = fb;
+                    // MCU 时间已对应快照源时刻，年龄只用于诊断和有效性判断。
+                    if (!fb.pose_valid()) continue;
                     const auto q = rpyToQuat(fb.roll_radians, fb.pitch_radians, fb.yaw_radians);
                     timeline_.push(rx, use_mcu_ ? std::optional<uint32_t>(fb.mcu_timestamp)
                                                 : std::nullopt, q);

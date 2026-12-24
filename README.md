@@ -1,6 +1,14 @@
-# OpenCV Calibration — 相机与手眼标定工具集
+# OpenCV Calibration — 轮腿相机、手眼与时间偏移标定
 
 基于 OpenCV + yaml-cpp 的标定工具集，覆盖相机内参标定、手眼标定、重投影误差查看和结果验证。支持 HIK 海康工业相机、UVC USB 相机和离线图片目录三种输入源，交互界面为内嵌 Web 服务（浏览器显示），不依赖 OpenCV HighGUI。
+
+## 轮腿实机准备
+
+随附相机参数沿用 main，轮腿实机请重新标定内参、外参及时间偏移。
+
+- DFvision HC7-240-12.5 使用 7×7 对称圆，圆心距 25 mm，圆直径 12.5 mm。同一行首尾圆心跨 6 个间距，应为 150 mm。采集时让 49 个圆完整入镜。测试目录中的棋盘格参数仅匹配随附测试图片。
+- 手眼和时间偏移任务使用 **/dev/ttyUSB0，921600，32 字节轮腿反馈**。先退出占用相机或串口的 ROS 节点。仅做内参标定时无需电控。
+- 若串口已打开却没有姿态，检查电控是否连续输出 [轮腿反馈帧](docs/QD_PROTOCOL.md)，并确认 MCU 毫秒时间随采样递增。
 
 ## 核心能力与典型流程
 
@@ -45,6 +53,13 @@
 4. 工作台在启动目录分别保存本轮的 `timeshift_calibration.yaml` 和 `timeshift_validation.yaml`。
    候选值在本次工作台会话中传递。页面显示毫秒，写入的 `Serial.timeshift_cam_imu` 使用秒，
    姿态查询时刻等于图像时刻加偏移。更换相机、采集方式或时间戳基准后需重测。
+
+海康图像与主工程使用同一取时方式，以 SDK 帧信息 `nHostTimeStamp`（系统时间，ms）减去
+`HIK.exposure_time`（µs）的一半估算曝光中点。标定工具再把这个时刻映射到姿态使用的
+`steady_clock`。取帧返回后的时钟读数只用于转换时钟，无效主机戳会告警并跳过该帧。
+旧版用取帧返回时刻打戳，升级后请在与主工程相同的采集条件下重新标定并独立验证时间偏移。
+
+MCU 时间通过串口接收时刻映射到主机时钟。结果包含这条采集链路的固定偏差。ROS 的 `timestamp_offset` 加在姿态时间戳上，与这里的查询偏移方向相反，不能直接复制数值。确认写回只修改本仓库配置。
 
 计算在 ±60 ms 内每隔 1 ms 搜索一次。所有候选共用同一批能完整插值的图像，
 比较标定板中心在世界系中的方向与其平均方向的夹角。清晰度沿用内参采集阈值，
@@ -163,7 +178,7 @@
 
 ### 姿态输入（Serial_driver）
 
-`Serial_driver`（`include/serial_driver.hpp`）通过 `UartTransporter` 从串口读取 **QD 24 字节大端 float32 反馈帧**（roll/pitch/yaw 单位为 rad），在后台线程构造与主工程 TF 同号的四元数，通过球面插值（SLERP）提供与相机帧时间戳对齐的姿态。协议布局、符号及修改记录见 [QD_PROTOCOL.md](docs/QD_PROTOCOL.md)。CLI 和工作台的手眼标定、验证共用该逻辑。示例配置启用 `Serial.use_mcu_timestamp`，旧配置缺省使用接收时间。`Serial.timeshift_cam_imu` 单位为秒，按相机时间加偏移查询姿态，默认 0。无有效插值时跳过该帧。
+`Serial_driver`（`include/serial_driver.hpp`）通过 `UartTransporter` 从串口读取 **轮腿 32 字节大端 float32 反馈帧**（roll、pitch、yaw 单位为 rad，pitch 向下为正），在后台线程构造与主工程 TF 同号的四元数，通过球面插值（SLERP）提供与相机帧时间戳对齐的姿态。协议布局、姿态有效性和时间约定见 [QD_PROTOCOL.md](docs/QD_PROTOCOL.md)。CLI 和工作台的手眼标定、验证共用该逻辑。示例配置启用 `Serial.use_mcu_timestamp`，旧配置缺省使用接收时间。`Serial.timeshift_cam_imu` 单位为秒，按相机时间加偏移查询姿态，默认 0。无有效插值时跳过该帧。
 
 ### 展示层（WebViewer）
 
@@ -222,17 +237,19 @@ ctest --test-dir build --output-on-failure
 
 ```yaml
 device: HIK               # HIK / UVC / IMG
-pattern: chessboard       # chessboard / circles / acircles
-pattern_rows: 8
-pattern_cols: 8
-square_size: 35           # mm
+pattern: circles          # chessboard / circles / acircles
+pattern_rows: 7
+pattern_cols: 7
+square_size: 25           # 相邻圆心距，mm
 
 camera_matrix: [...]      # 相机内参（手眼标定和重投影误差的输入）
 distort_coeffs: [...]     # 畸变系数
 
-Serial:                   # 手眼标定串口（仅 handeye 流程需要）
-  port_name: /dev/serial/by-id/usb-1a86_USB_Serial-if00-port0
+Serial:                   # 手眼与时间偏移标定、验证共用
+  port_name: /dev/ttyUSB0
   baud_rate: 921600
+  use_mcu_timestamp: true  # 姿态采样时刻，ms
+  timeshift_cam_imu: 0.0   # 秒，查询时刻 = 图像时刻 + 偏移
 
 camera_calib_save_path: ./camera_calib_images
 handeye_calib_save_path: ./handeye_calib_data

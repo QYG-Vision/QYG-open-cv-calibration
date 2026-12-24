@@ -1,4 +1,6 @@
 #include <gtest/gtest.h>
+#include <atomic>
+#include <chrono>
 #include <filesystem>
 #include <thread>
 #include <opencv2/imgcodecs.hpp>
@@ -9,6 +11,7 @@
 
 #include "task_controller.hpp"
 #include "handeye_result.hpp"
+#include "qd_protocol.hpp"
 
 #ifndef TEST_DATA_DIR
 #error TEST_DATA_DIR must be defined
@@ -34,6 +37,33 @@ std::string test_config_path() {
     return (std::filesystem::path(TEST_DATA_DIR) / "calibration_test.yaml").string();
 }
 
+class PtyFeedback {
+public:
+    explicit PtyFeedback(int master_fd)
+        : master_fd_(master_fd), thread_([this] {
+            const qd::qdproto::QdReceiveFrame frame{};
+            const auto* data = reinterpret_cast<const uint8_t*>(&frame);
+            while (running_) {
+                const auto written = write(master_fd_, data, sizeof(frame));
+                (void)written;
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            }
+        }) {}
+
+    ~PtyFeedback() {
+        running_ = false;
+        if (thread_.joinable()) thread_.join();
+    }
+
+    PtyFeedback(const PtyFeedback&) = delete;
+    PtyFeedback& operator=(const PtyFeedback&) = delete;
+
+private:
+    int master_fd_;
+    std::atomic<bool> running_{true};
+    std::thread thread_;
+};
+
 TEST(TaskController, HandeyePreviewHasNoHistoricalCornersAndReportsRealCount) {
     ScratchCwd temp;
     struct Pty {
@@ -52,6 +82,7 @@ TEST(TaskController, HandeyePreviewHasNoHistoricalCornersAndReportsRealCount) {
     controller.drain_commands();
     ASSERT_EQ(controller.snapshot().state, "running");
     EXPECT_FALSE(controller.snapshot().auto_collect);
+    PtyFeedback feedback(pty.master);
     for (int count = 1; count <= 2; ++count) {
         auto img = cv::imread(std::string(TEST_DATA_DIR) + "/handeye_calib_data/image_1.jpg");
         ASSERT_FALSE(img.empty());
@@ -101,6 +132,7 @@ TEST(TaskController, ValidHandeyeResultIsLoadedBeforeValidationFrames) {
     controller.drain_commands();
     ASSERT_EQ(controller.snapshot().state,"running");
     EXPECT_TRUE(controller.snapshot().serial_enabled);
+    PtyFeedback feedback(pty.master);
     cv::Mat actual(300,1000,CV_8UC3,cv::Scalar::all(255)), expected=actual.clone();
     cv::putText(expected,"Board not detected",{11,35},cv::FONT_HERSHEY_SIMPLEX,.7,{0,0,0},4);
     cv::putText(expected,"Board not detected",{11,35},cv::FONT_HERSHEY_SIMPLEX,.7,{255,255,255},1);
