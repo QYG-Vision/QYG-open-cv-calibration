@@ -177,7 +177,8 @@ header .info span{color:#6c7086}header .info strong{color:#cdd6f4}
     <span class="sep"></span>
     <button id="act-reset" onclick="sendAction('reset')" disabled>重置统计</button>
     <button id="act-validate" class="primary" onclick="startValidation()" hidden>开始独立验证</button>
-    <button id="act-write" class="primary" onclick="sendAction('accept_timeshift')" hidden>确认写回偏移</button>
+    <button id="act-leg" class="primary" onclick="sendAction('accept_leg_offset')" hidden>仅写轮腿时间偏移</button>
+    <button id="act-write" onclick="sendAction('accept_timeshift')" hidden>仅写标定配置</button>
     <button id="act-discard" onclick="stopTask()" hidden>放弃写回</button>
     <span class="hint" id="hint-text">选择一个任务开始</span>
   </div>
@@ -220,6 +221,8 @@ header .info span{color:#6c7086}header .info strong{color:#cdd6f4}
   <button class="cfg-save" id="cfg-save-btn" onclick="saveConfig()" disabled>保存配置</button>
 
   <h3>结果</h3>
+  <div id="leg-note" style="overflow-wrap:anywhere"></div>
+  <button id="leg-geometry" class="primary" onclick="sendAction('accept_leg_geometry')" hidden></button>
   <div id="result-area">
     <div class="result-block"><span class="label">暂无结果</span></div>
   </div>
@@ -350,6 +353,7 @@ function updateGuide() {
   const review = same && timed && session.state === 'review_pending';
   const result = same && timed && t.shift_ms != null;
   const ready = same && (session.allowed_actions || []).includes('compute');
+  const canWrite = action => review && (session.allowed_actions || []).includes(action);
   const ms = n => Number(n).toFixed(2) + ' ms';
   const deg = n => Number(n).toFixed(3) + '°';
   const metric = (ok, label) => '<span class="'+(ok ? 'good' : 'attention')+'">'+label+'</span>';
@@ -368,18 +372,35 @@ function updateGuide() {
     html = '<div class="steps">准备相机和固定板　→　动态标定　→　独立验证　→　确认写回</div>';
     if (result) {
       const title = !validation ? '候选偏移 '+ms(t.shift_ms)+'，尚未写入' :
-        review ? '独立验证通过，可以写回 '+ms(t.shift_ms) : esc(session.phase);
+        review ? '独立验证已完成，请核对下方误差与可用写入目标' : esc(session.phase);
       html += '<strong>'+title+'</strong><div class="metrics">'+
         '<span>零偏移 '+deg(t.zero_deg)+'</span>'+
-        '<span>原配置（'+ms(t.current_ms)+'） '+deg(t.current_deg)+'</span>'+
+        '<span>标定配置（'+ms(t.current_ms)+'） '+deg(t.current_deg)+'</span>'+
         '<span>本次（'+ms(t.shift_ms)+'） '+deg(t.compensated_deg)+'</span></div>'+
         '<p>同一段画面中，固定板中心方向的角度均方根误差越小越好。共 '+session.sample_count+' 帧。</p>';
+      const offset = Number(t.timestamp_offset).toFixed(3);
+      const orient = n => n == null ? '样本不足' : n+' ms';
+      html += '<p>图像查询偏移 · 本段最低误差 '+t.best_ms+' ms，接近最低值（+1%）的范围 '+t.low_ms+' 至 '+t.high_ms+' ms。'+
+        '左转 '+orient(t.left_ms)+'，右转 '+orient(t.right_ms)+'，峰值 '+Number(t.peak_yaw).toFixed(1)+'°/s。</p>'+
+        '<p>映射与 MCU 采样间隔最大差 '+Number(t.interval_error).toFixed(3)+' ms，补偿后固定板 yaw 最大偏差 '+deg(t.max_yaw_error)+'。</p>'+
+        '<p>查询偏移 −1 / 当前 / +1 ms 的误差　'+[t.minus_deg,t.compensated_deg,t.plus_deg].map(v=>Number(v).toFixed(5)+'°').join(' / ')+'</p>'+
+        '<p class="'+(t.warning?'attention':'good')+'">'+esc(t.warning || '本段未见明显方向冲突。只代表此次摆动速度与采集条件。')+'</p>';
+      html += '<p><b>轮腿 YAML</b>　<code>timestamp_offset: '+offset+'</code>（秒，已换算方向，写入时覆盖旧值）</p>';
+      if (validation && t.leg_path && (candidate || t.leg_seconds != null)) {
+        html += '<p style="overflow-wrap:anywhere">'+esc(t.leg_path)+'</p>';
+        if (t.leg_seconds != null && t.leg_error_deg != null)
+          html += '<p>验证时轮腿原值 '+t.leg_seconds+' s（'+deg(t.leg_error_deg)+'） → 候选 '+offset+' s（'+deg(t.compensated_deg)+'）</p>';
+        if (t.leg_note) html += '<p class="attention">'+esc(t.leg_note)+'</p>';
+      }
       if (!validation) {
-        html += '<p class="attention">点击下方「开始独立验证」，换一种摆动节奏再采一段。验证时固定使用这个候选值。</p>';
+        html += '<p class="attention">点击下方「开始独立验证」，换一种摆动节奏再采一段。验证时锁定候选值，另算本段最低点供复核。</p>';
       } else if (review) {
-        html += '<p class="good">确认后仅更新当前标定配置的 Serial.timeshift_cam_imu（秒）。放弃写回会保留原值。</p>';
+        if (canWrite('accept_leg_offset'))
+          html += '<p class="good">「仅写轮腿时间偏移」会备份源文件，仅替换 timestamp_offset。核对目标路径、相机内参和曝光后再写入。</p>';
+        if (canWrite('accept_timeshift'))
+          html += '<p>「仅写标定配置」只更新 Serial.timeshift_cam_imu。每次验证可选择一个写入目标。</p>';
       } else if (candidate) {
-        html += '<p class="attention">未写入。误差需比原配置降低超过 5%，且不高于零偏移。检查板是否固定、画面是否清晰，重新验证或重新标定。</p>';
+        html += '<p class="attention">未写入。与原值相同无需修改。写入新值需较对应旧值改善超过 5%，且不差于零偏移。</p>';
       } else if (t.current_ms === t.shift_ms) {
         html += '<p>'+ (t.shift_ms === 0 ? '当前偏移为零。先完成动态标定，再验证候选值。' :
           t.compensated_deg < t.zero_deg ? '当前配置比零偏移更稳定。' : '当前配置未改善，建议重新动态标定。')+'</p>';
@@ -406,7 +427,7 @@ function updateGuide() {
         '<p>③ '+(validation?'换一种节奏，采够后点「对比补偿效果」。单独验证只比较已有偏移与零偏移。':
           '采够后点「计算时间偏移」，再点「开始独立验证」。验证改善后由你确认写回。')+'</p>';
       if (loadedConfig?.device === 'HIK' && loadedConfig.HIK?.exposure_time > 5000)
-        html += '<p class="attention">当前海康曝光较长。若摆动时拖影，先补光，再在右侧高级配置试用 1000～2000 µs 曝光，保存后重启工作台。</p>';
+        html += '<p class="attention">当前海康曝光较长。若摆动时拖影，先补光，在右侧高级配置使用与轮腿实车相同的曝光，保存后重启工作台。</p>';
       if (loadedConfig?.Serial && !loadedConfig.Serial.use_mcu_timestamp)
         html += '<p class="attention">当前按串口接收时间对齐。若电控提供采样时间，请在高级配置启用 MCU 采样时间。</p>';
     }
@@ -414,7 +435,8 @@ function updateGuide() {
   if (same && session.error_message) html += '<p class="bad">'+esc(session.error_message)+'</p>';
   guide.innerHTML = html;
   document.getElementById('act-validate').hidden = !(result && !validation && candidate);
-  document.getElementById('act-write').hidden = !review;
+  document.getElementById('act-leg').hidden = !canWrite('accept_leg_offset');
+  document.getElementById('act-write').hidden = !canWrite('accept_timeshift');
   document.getElementById('act-discard').hidden = !review;
   document.getElementById('act-collect').hidden = timed;
   document.getElementById('act-skip').hidden = timed;
@@ -711,6 +733,10 @@ function updateUI() {
 
   updateGuide();
 
+  const geometry = document.getElementById('leg-geometry');
+  geometry.hidden = !allowed.includes('accept_leg_geometry');
+  geometry.textContent = session.geometry_label || '';
+  document.getElementById('leg-note').textContent = session.geometry_note || '';
   // results area
   if (session.result_path) {
     document.getElementById('result-area').innerHTML =

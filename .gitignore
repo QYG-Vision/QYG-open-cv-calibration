@@ -21,4 +21,6 @@ handeye_calib_data/
 handeye_calibration.yaml
 timeshift_calibration.yaml
 timeshift_validation.yaml
+timeshift_*_imu.csv
+timeshift_*_frames.csv
 MvSDKLog/

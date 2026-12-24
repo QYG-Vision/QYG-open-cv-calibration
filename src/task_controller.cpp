@@ -3,6 +3,8 @@
 #include "intrinsic_result_parser.hpp"
 
 #include <array>
+#include <filesystem>
+#include <fstream>
 #include <iomanip>
 #include <iostream>
 #include <sstream>
@@ -86,13 +88,15 @@ std::string TaskSnapshot::to_json() const {
     js << "{";
     js << "\"task_type\": \"" << task_type << "\",";
     js << "\"state\": \"" << state << "\",";
-    js << "\"phase\": \"" << phase << "\",";
+    js << "\"phase\": \"" << json_escape(phase) << "\",";
     js << "\"sample_count\": " << sample_count << ",";
     js << "\"goodenough_samples\": " << goodenough_samples << ",";
     js << "\"auto_collect\": " << (auto_collect ? "true" : "false") << ",";
     js << "\"calibration_done\": " << (calibration_done ? "true" : "false") << ",";
-    js << "\"result_path\": \"" << result_path << "\",";
-    js << "\"backup_path\": \"" << backup_path << "\",";
+    js << "\"geometry_label\": \"" << json_escape(geometry_label) << "\",";
+    js << "\"geometry_note\": \"" << json_escape(geometry_note) << "\",";
+    js << "\"result_path\": \"" << json_escape(result_path) << "\",";
+    js << "\"backup_path\": \"" << json_escape(backup_path) << "\",";
     js << "\"reprojection_error\": " << reprojection_error << ",";
     js << "\"has_new_intrinsics\": " << (has_new_intrinsics ? "true" : "false") << ",";
     js << "\"new_camera_matrix\": " << new_camera_matrix_json << ",";
@@ -135,8 +139,23 @@ std::string TaskSnapshot::to_json() const {
        << ",\"imu_ready\":" << (motion.imu_ready ? "true" : "false")
        << ",\"hint\":" << std::quoted(motion.hint());
     if (candidate_ms) js << ",\"candidate_ms\":" << *candidate_ms;
+    js << ",\"leg_path\":\"" << json_escape(leg_path) << "\""
+       << ",\"leg_note\":\"" << json_escape(leg_note) << "\"";
+    if (leg_seconds) js << ",\"leg_seconds\":" << *leg_seconds;
+    if (leg_error_deg) js << ",\"leg_error_deg\":" << *leg_error_deg;
     if (timing_result) {
-        js << ",\"shift_ms\":" << timing_result->shift_ms
+        const auto& d = *timing_result;
+        if (d.left_ms) js << ",\"left_ms\":" << *d.left_ms;
+        if (d.right_ms) js << ",\"right_ms\":" << *d.right_ms;
+        js << ",\"warning\":\"" << json_escape(d.warning()) << "\""
+           << ",\"best_ms\":" << d.best_ms
+           << ",\"peak_yaw\":" << d.peak_yaw_deg_s
+           << ",\"interval_error\":" << d.max_interval_error_ms
+           << ",\"max_yaw_error\":" << d.max_yaw_error_deg
+           << ",\"low_ms\":" << d.near_low_ms << ",\"high_ms\":" << d.near_high_ms
+           << ",\"minus_deg\":" << d.minus_one_deg << ",\"plus_deg\":" << d.plus_one_deg
+           << ",\"timestamp_offset\":" << LegOffset::from_shift(timing_result->shift_ms)
+           << ",\"shift_ms\":" << timing_result->shift_ms
            << ",\"zero_deg\":" << timing_result->zero_deg
            << ",\"current_deg\":" << timing_result->current_deg
            << ",\"compensated_deg\":" << timing_result->compensated_deg;
@@ -301,10 +320,20 @@ std::string TaskController::start_task(TaskType type) {
         return "当前有任务正在运行，请先停止";
     }
 
-    if (type != TaskType::timeshift_validation) candidate_ms_.reset();
+    if (type != TaskType::timeshift_validation) {
+        candidate_ms_.reset();
+        candidate_warning_.clear();
+    }
     timing_.reset();
     motion_ = {};
     timing_result_.reset();
+    geometry_.clear();
+    geometry_label_.clear();
+    geometry_note_.clear();
+    leg_.reset();
+    leg_note_.clear();
+    leg_error_deg_.reset();
+    leg_improved_ = false;
     phase_.clear();
     close_serial();
 
@@ -402,6 +431,9 @@ std::string TaskController::start_task(TaskType type) {
 
 void TaskController::stop_task() {
     if (state_ == TaskState::idle) return;
+    geometry_.clear();
+    geometry_label_.clear();
+    geometry_note_.clear();
     set_state(TaskState::stopped);
     if (timing_) {
         phase_ = "已停止，配置未修改";
@@ -449,17 +481,67 @@ std::string TaskController::handle_action(TaskAction action) {
                 result_path_ = "handeye_calibration.yaml";
                 set_state(TaskState::succeeded);
                 phase_ = "手眼标定完成";
+                prepare_geometry();
                 log("手眼标定已完成，结果保存至 handeye_calibration.yaml");
             }
             return "OK";
 
+        case TaskAction::accept_leg_geometry: {
+            if (geometry_.empty() || (state_ != TaskState::succeeded &&
+                                      state_ != TaskState::review_pending))
+                return "没有已核对的轮腿写入计划";
+            const bool combined = task_type_ == TaskType::timeshift_validation;
+            if (combined && (!candidate_ms_ || !timing_result_ || !leg_ ||
+                (!leg_improved_ && leg_->seconds != LegOffset::from_shift(*candidate_ms_)) ||
+                timing_config_ != config_mgr_->to_json() +
+                                  YAML::Dump(YAML::LoadFile("handeye_calibration.yaml"))))
+                return "配置已变化，请重新验证";
+            const auto current = LegFile::geometry(leg_path_, config_path_,
+                combined || task_type_ == TaskType::intrinsic_calibration,
+                combined || task_type_ == TaskType::handeye_calibration);
+            for (size_t i = 0; i < current.size(); ++i) {
+                if (geometry_.at(i).path != current[i].path ||
+                    geometry_.at(i).updated != current[i].updated)
+                    throw std::runtime_error("标定结果或轮腿配置已变化，请重新核对");
+            }
+            if (combined && LegOffset::load(leg_path_).original != leg_->original)
+                throw std::runtime_error("串口配置已变化，请重新验证");
+            backup_path_ = LegFile::commit(geometry_);
+            geometry_note_ = "写入成功，备份文件 " + backup_path_;
+            geometry_.clear();
+            geometry_label_.clear();
+            candidate_ms_.reset();
+            leg_improved_ = false;
+            leg_note_.clear();
+            phase_ = "轮腿配置已更新，请重启使用这些配置的节点";
+            log(phase_);
+            set_state(TaskState::succeeded);
+            return "OK";
+        }
+
+        case TaskAction::accept_leg_offset:
         case TaskAction::accept_timeshift: {
+            const bool write_leg = action == TaskAction::accept_leg_offset;
             if (task_type_ != TaskType::timeshift_validation || state_ != TaskState::review_pending ||
-                !candidate_ms_ || !timing_result_ || !timing_result_->improved())
+                !candidate_ms_ || !timing_result_ || *candidate_ms_ != timing_result_->shift_ms ||
+                (write_leg ? !leg_ || !leg_improved_ : !timing_result_->improved()))
                 return "请先独立验证候选偏移";
             if (timing_config_ != config_mgr_->to_json() +
                                   YAML::Dump(YAML::LoadFile("handeye_calibration.yaml")))
                 throw std::runtime_error("配置或外参已变化，请重新标定");
+            geometry_.clear();
+            geometry_label_.clear();
+            geometry_note_.clear();
+            if (write_leg) {
+                backup_path_ = leg_->write(*candidate_ms_);
+                error_message_.clear();
+                phase_ = "已写入轮腿 timestamp_offset，请重启使用该配置的串口节点";
+                leg_note_ = "已备份到 " + backup_path_;
+                leg_improved_ = false;
+                candidate_ms_.reset();
+                set_state(TaskState::succeeded);
+                return "OK";
+            }
             std::ostringstream update;
             update << "{\"Serial\":{\"timeshift_cam_imu\":"
                    << std::setprecision(17) << *candidate_ms_ / 1000.0 << "}}";
@@ -503,6 +585,7 @@ std::string TaskController::handle_action(TaskAction action) {
 
                     set_state(TaskState::succeeded);
                     phase_ = "内参已写回配置";
+                    prepare_geometry();
                     log("新内参已写回 config/calibration.yaml");
                     return "内参已写回配置";
                 } catch (const std::exception& e) {
@@ -602,6 +685,25 @@ void TaskController::process_frame(
 // helpers
 // ---------------------------------------------------------------------------
 
+void TaskController::prepare_geometry() {
+    if (leg_path_.empty()) return;
+    const bool combined = task_type_ == TaskType::timeshift_validation;
+    const bool camera = combined || task_type_ == TaskType::intrinsic_calibration;
+    const bool handeye = combined || task_type_ == TaskType::handeye_calibration;
+    try {
+        geometry_ = LegFile::geometry(leg_path_, config_path_, camera, handeye);
+        if (combined && leg_improved_) geometry_.push_back(leg_->prepare(*candidate_ms_));
+        geometry_label_ = combined ? (leg_improved_ ? "写入轮腿内参、外参与时间偏移"
+                                                     : "写入轮腿内外参（偏移已一致）")
+                                   : (camera ? "写入轮腿主相机内参" : "写入轮腿主相机外参");
+        geometry_note_ = "主相机 6 mm，备份后更新";
+        for (const auto& file : geometry_) geometry_note_ += " " + file.path;
+    } catch (const std::exception& e) {
+        geometry_.clear();
+        geometry_note_ = std::string("轮腿内外参未写入，") + e.what();
+    }
+}
+
 void TaskController::compute_timeshift() {
     if (!serial_) return;
     const auto poses = serial_->pose_history();
@@ -627,10 +729,90 @@ void TaskController::compute_timeshift() {
         log(error_message_);
         return;
     }
+    // 轮腿文件与工作台的旧值可能不同，必须用同一段独立数据分别验收。
+    if (validation && candidate_ms_ && !leg_path_.empty()) {
+        try {
+            const auto cfg = YAML::LoadFile(config_path_);
+            if (cfg["device"].as<std::string>() != "HIK")
+                throw std::runtime_error("轮腿时间偏移需用实车海康相机验证");
+            if (!cfg["Serial"]["use_mcu_timestamp"].as<bool>(false))
+                throw std::runtime_error("写入轮腿前需启用 MCU 采样时间并重新标定");
+            leg_ = LegOffset::load(leg_path_);
+            const auto baseline = timing_->evaluate(poses, -1000.0 * leg_->seconds);
+            leg_error_deg_ = baseline.compensated_deg;
+            auto comparison = result;
+            comparison.current_deg = *leg_error_deg_;
+            leg_improved_ = leg_->seconds != LegOffset::from_shift(result.shift_ms) &&
+                            comparison.improved() && candidate_warning_.empty() &&
+                            result.warning().empty();
+            if (!candidate_warning_.empty())
+                leg_note_ = "首次采集需复核：" + candidate_warning_;
+            else if (!result.warning().empty())
+                leg_note_ = "独立复测存在疑点，暂不写轮腿";
+            else if (leg_->seconds == LegOffset::from_shift(result.shift_ms))
+                leg_note_ = "轮腿已配置该值，无需写入";
+            else if (!leg_improved_)
+                leg_note_ = "相对轮腿现值改善不足，保留原值";
+        } catch (const std::exception& e) {
+            leg_note_ = e.what();
+        }
+    }
+    // 配置差异只提示，不从半曝光之差推算时间补偿。
+    if (leg_) {
+        try {
+            const auto params = std::filesystem::path(leg_->path).parent_path();
+            const auto driver = YAML::LoadFile((params / "camera_driver_params.yaml").string());
+            const auto info = YAML::LoadFile((params.parent_path() / "camera_info.yaml").string());
+            const auto local = YAML::LoadFile(config_path_);
+            const double exposure = local["HIK"]["exposure_time"].as<double>();
+            const double runtime = driver["camera_6mm"]["exposure_time"].as<double>();
+            if (runtime != exposure) {
+                std::ostringstream note;
+                note << " 标定曝光 " << exposure << " µs，轮腿配置 " << runtime
+                     << " µs，请按实车曝光复测。";
+                leg_note_ += note.str();
+            }
+            if (local["camera_matrix"].as<std::vector<double>>() !=
+                    info["camera_matrix"]["data"].as<std::vector<double>>() ||
+                local["distort_coeffs"].as<std::vector<double>>() !=
+                    info["distortion_coefficients"]["data"].as<std::vector<double>>())
+                leg_note_ += " 轮腿现有内参或畸变与本次标定配置不同。";
+        } catch (const std::exception&) {
+            leg_note_ += " 无法核对轮腿主相机的曝光和内参。";
+        }
+    }
     const std::string path = validation ? "timeshift_validation.yaml" : "timeshift_calibration.yaml";
     YAML::Node report;
+    timing_->save_trace(task_type_str(task_type_), poses, result.shift_ms);
     report["stage"] = task_type_str(task_type_);
+    report["best_query_ms"] = result.best_ms;
+    report["diagnostic"] = result.warning();
+    if (validation && candidate_ms_) report["calibration_warning"] = candidate_warning_;
+    report["leg_note"] = leg_note_;
+    const auto config = YAML::LoadFile(config_path_);
+    report["device"] = config["device"].as<std::string>();
+    report["use_mcu_timestamp"] = config["Serial"]["use_mcu_timestamp"].as<bool>(false);
+    if (config["device"].as<std::string>() == "HIK")
+        report["exposure_us"] = config["HIK"]["exposure_time"].as<double>();
+    report["near_min_1pct_low_ms"] = result.near_low_ms;
+    report["near_min_1pct_high_ms"] = result.near_high_ms;
+    report["query_minus_1ms_rmse_deg"] = result.minus_one_deg;
+    report["query_plus_1ms_rmse_deg"] = result.plus_one_deg;
+    report["peak_yaw_deg_s"] = result.peak_yaw_deg_s;
+    report["max_interval_error_ms"] = result.max_interval_error_ms;
+    report["max_yaw_error_deg"] = result.max_yaw_error_deg;
+    report["left_frames"] = result.left_frames;
+    report["right_frames"] = result.right_frames;
+    if (result.left_ms) report["left_query_ms"] = *result.left_ms;
+    if (result.right_ms) report["right_query_ms"] = *result.right_ms;
+    report["curve_start_query_ms"] = -60;
+    report["curve_step_ms"] = 1;
+    report["rmse_curve_deg"] = result.curve_deg;
     report["timeshift_cam_imu"] = result.shift_ms / 1000.0;
+    report["timestamp_offset"] = LegOffset::from_shift(result.shift_ms);
+    report["leg_write_eligible"] = leg_improved_;
+    if (leg_) report["leg_previous_offset_s"] = leg_->seconds;
+    if (leg_error_deg_) report["leg_previous_rmse_deg"] = *leg_error_deg_;
     report["previous_shift_s"] = timing_->current_ms() / 1000.0;
     report["frames"] = motion_.frames;
     report["duration_s"] = motion_.duration_s;
@@ -644,18 +826,23 @@ void TaskController::compute_timeshift() {
     output.close();
     if (!output) throw std::runtime_error("无法保存 " + path);
 
+    if (validation && candidate_ms_ && leg_ && leg_error_deg_ &&
+        candidate_warning_.empty() && result.warning().empty() &&
+        (leg_improved_ || leg_->seconds == LegOffset::from_shift(result.shift_ms)))
+        prepare_geometry();
     timing_result_ = result;
     result_path_ = path;
     calibration_done_ = true;
     if (!validation) {
         candidate_ms_ = result.shift_ms;
+        candidate_warning_ = result.warning();
         phase_ = "偏移已估计，请换一段动作验证";
-    } else if (candidate_ms_ && result.improved()) {
-        phase_ = "验证通过，请确认是否写回";
+    } else if (candidate_ms_ && (result.improved() || leg_improved_)) {
+        phase_ = "补偿误差改善，请核对复测结果";
         set_state(TaskState::review_pending);
         return;
     } else if (candidate_ms_) {
-        phase_ = "改善不足，保留原配置";
+        phase_ = "验证结束，保留原配置";
     } else {
         phase_ = "当前偏移验证完成";
     }
@@ -696,6 +883,8 @@ TaskSnapshot TaskController::build_snapshot() const {
     snap.task_type = task_type_str(task_type_);
     snap.state = state_str(state_);
     snap.phase = phase_;
+    snap.geometry_label = geometry_label_;
+    snap.geometry_note = geometry_note_;
     snap.auto_collect = task_type_ == TaskType::intrinsic_calibration && auto_collect_;
     snap.calibration_done = calibration_done_;
     snap.result_path = result_path_;
@@ -719,6 +908,10 @@ TaskSnapshot TaskController::build_snapshot() const {
         snap.timing_result = timing_result_;
         snap.candidate_ms = candidate_ms_;
         snap.current_ms = timing_->current_ms();
+        snap.leg_path = leg_ ? leg_->path : leg_path_;
+        snap.leg_note = leg_note_;
+        if (leg_) snap.leg_seconds = leg_->seconds;
+        snap.leg_error_deg = leg_error_deg_;
         snap.sample_count = motion_.frames;
     }
 
@@ -745,8 +938,14 @@ TaskSnapshot TaskController::build_snapshot() const {
             }
             break;
         case TaskState::review_pending:
-            if (timing_) snap.allowed_actions = {"accept_timeshift", "stop"};
-            else snap.allowed_actions = {"accept_intrinsics", "reject_intrinsics"};
+            if (timing_) {
+                snap.allowed_actions = {"stop"};
+                if (timing_result_ && timing_result_->improved())
+                    snap.allowed_actions.push_back("accept_timeshift");
+                if (leg_improved_) snap.allowed_actions.push_back("accept_leg_offset");
+            } else {
+                snap.allowed_actions = {"accept_intrinsics", "reject_intrinsics"};
+            }
             break;
         case TaskState::succeeded:
         case TaskState::failed:
@@ -757,6 +956,8 @@ TaskSnapshot TaskController::build_snapshot() const {
             break;
     }
 
+    if (!geometry_.empty() && (state_ == TaskState::succeeded || state_ == TaskState::review_pending))
+        snap.allowed_actions.push_back("accept_leg_geometry");
     snap.auto_progress = {0, 0, 0, 0}; // TODO: wire from AutoCollector progress
 
     return snap;

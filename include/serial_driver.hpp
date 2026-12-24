@@ -63,7 +63,7 @@ private:
     std::condition_variable ready_;
     bool use_mcu_{};
     std::chrono::steady_clock::duration shift_{};
-    uint8_t tmp_buffer_[256];
+    uint8_t tmp_buffer_[sizeof(qd::qdproto::QdReceiveFrame)];
 
     std::unique_ptr<UartTransporter> uart_transporter;
     qd::qdproto::QdStreamParser qd_parser_;

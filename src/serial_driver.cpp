@@ -46,18 +46,21 @@ Serial_driver::Serial_driver(const std::string& config_path) {
         while (running_) {
             const int n = uart_transporter->read(tmp_buffer_, sizeof(tmp_buffer_));
             if (n <= 0) continue;
-            const auto rx = std::chrono::steady_clock::now();
             qd_parser_.append(tmp_buffer_, static_cast<size_t>(n));
             {
                 std::lock_guard<std::mutex> lock(mutex_);
                 while (auto frame = qd_parser_.pop_frame()) {
                     const auto fb = qd::qdproto::decode_gimbal_feedback(*frame);
+                    const auto before = std::chrono::steady_clock::now();
+                    const auto wall = std::chrono::system_clock::now();
+                    const auto rx = before + (std::chrono::steady_clock::now() - before) / 2;
+                    const double pc_sec = std::chrono::duration<double>(wall.time_since_epoch()).count();
                     feedback_ = fb;
                     // MCU 时间已对应快照源时刻，年龄只用于诊断和有效性判断。
                     if (!fb.pose_valid()) continue;
                     const auto q = rpyToQuat(fb.roll_radians, fb.pitch_radians, fb.yaw_radians);
                     timeline_.push(rx, use_mcu_ ? std::optional<uint32_t>(fb.mcu_timestamp)
-                                                : std::nullopt, q);
+                                                : std::nullopt, q, pc_sec);
                 }
             }
             ready_.notify_all();

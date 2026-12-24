@@ -30,6 +30,23 @@ struct TimeShiftResult {
     double zero_deg = 0;
     double current_deg = 0;
     double compensated_deg = 0;
+    // 搜索结果仅作复现性检查，验证评分始终使用上次锁定的候选值。
+    int best_ms = 0;
+    int near_low_ms = 0;
+    int near_high_ms = 0;
+    double minus_one_deg = 0;
+    double plus_one_deg = 0;
+    int left_frames = 0;
+    int right_frames = 0;
+    std::optional<int> left_ms;
+    std::optional<int> right_ms;
+    double peak_yaw_deg_s = 0;
+    double max_interval_error_ms = 0;
+    double max_yaw_error_deg = 0;
+    std::vector<double> curve_deg;
+
+    /// @brief 返回偏移复现性诊断，空字符串表示未发现明显冲突。
+    std::string warning() const;
 
     /// @brief 判断候选偏移相对当前配置是否有明显改善，供独立验证后决定是否写回。
     bool improved() const;
@@ -59,6 +76,12 @@ public:
     /// @param fixed_ms 验证时给出固定值（毫秒），标定时留空。
     /// @return 本次采集在零偏移、原配置和目标偏移下的误差。
     TimeShiftResult evaluate(const PoseTimeline& poses, std::optional<double> fixed_ms) const;
+
+    /// @brief 导出姿态时间轴及同帧补偿前后的世界系方位，供运动平台诊断。
+    /// @param prefix 报告文件名前缀。
+    /// @param poses 与本次计算一致的姿态快照。
+    /// @param shift_ms 固定查询偏移，单位毫秒。
+    void save_trace(const std::string& prefix, const PoseTimeline& poses, double shift_ms) const;
 
     /// @brief 开始新一轮采集，丢弃全部旧图像观测。
     void reset();

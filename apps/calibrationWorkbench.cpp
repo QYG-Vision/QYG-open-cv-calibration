@@ -22,7 +22,8 @@ using namespace qd;
 
 const std::string keys =
     "{help h usage ? |                          | 输出命令行参数说明}"
-    "{config-path c  | config/calibration.yaml | yaml配置文件路径 }";
+    "{config-path c  | config/calibration.yaml | yaml配置文件路径 }"
+    "{leg-yaml | ../src/rm_bringup/config/node_params/serial_driver_params.yaml | 轮腿串口源配置 }";
 
 namespace {
 
@@ -75,6 +76,7 @@ int main(int argc, char* argv[]) {
     // 初始化任务控制器
     TaskController task_ctrl(config_path, ".");
     task_ctrl.set_image_mode(image_mode);
+    task_ctrl.set_leg_path(cli.get<std::string>("leg-yaml"));
 
     // 初始化 Web 查看器
     WebViewer viewer(8080);
@@ -152,6 +154,8 @@ int main(int argc, char* argv[]) {
         else if (action_str == "accept_intrinsics") action = TaskAction::accept_intrinsics;
         else if (action_str == "reject_intrinsics") action = TaskAction::reject_intrinsics;
         else if (action_str == "accept_timeshift") action = TaskAction::accept_timeshift;
+        else if (action_str == "accept_leg_offset") action = TaskAction::accept_leg_offset;
+        else if (action_str == "accept_leg_geometry") action = TaskAction::accept_leg_geometry;
         else return {400, "text/plain", "未知操作"};
 
         task_ctrl.enqueue_action(action);

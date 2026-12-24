@@ -9,6 +9,7 @@
 #include <opencv2/calib3d.hpp>
 #include <opencv2/core/mat.hpp>
 #include <sstream>
+#include <stdexcept>
 #include <sys/stat.h>
 #include <sys/types.h>
 
@@ -420,6 +421,7 @@ void IntrinsicCalibrator::saveCalibrationYAML(
     std::ofstream fout(filename);
     fout << node;
     fout.close();
+    if (!fout) throw std::runtime_error("无法保存相机内参 " + filename);
 
     std::cout << "标定结果已保存到 " << filename << std::endl;
 }

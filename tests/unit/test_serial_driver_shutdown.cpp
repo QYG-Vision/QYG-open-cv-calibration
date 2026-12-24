@@ -13,6 +13,8 @@
 #include <thread>
 #include <unistd.h>
 
+#include "leg_offset.hpp"
+#include "time_shift_calibrator.hpp"
 #include "serial_driver.hpp"
 #include "config_manager.hpp"
 
@@ -218,44 +220,47 @@ TEST_F(SerialDriverShutdownTest, SkipsInvalidFrameAndReadsFollowingValidFeedback
 
 } // namespace
 
-TEST(PoseTimeline, BatchWrapDuplicateReorderAndRepeatedQueries) {
+TEST(PoseTimeline, OnlineWrapDuplicateReorderAndRepeatedQueries) {
     using namespace std::chrono_literals;
     qd::PoseTimeline history;
     auto rx = qd::PoseTimeline::Time{} + 1s;
     auto a = Eigen::Quaterniond::Identity();
     Eigen::Quaterniond b(Eigen::AngleAxisd(1, Eigen::Vector3d::UnitZ()));
-    history.push(rx, 0xfffffff6u, a);
+    history.push(rx - 20ms, 0xfffffff6u, a);
     history.push(rx, 10, b);
     history.push(rx, 10, a);
     history.push(rx, 9, a);
     for (double k : {0.25, 0.75, 0.5}) {
         auto q = history.sample(rx - 20ms + std::chrono::milliseconds(int(20*k)));
         ASSERT_TRUE(q);
-        EXPECT_LT(q->angularDistance(a.slerp(k, b)), 1e-9);
+        EXPECT_LT(q->angularDistance(a.slerp(k, b)), 1e-7);
     }
     EXPECT_FALSE(history.sample(rx + 1ms));
     EXPECT_FALSE(history.sample(rx - 21ms));
     history.push(rx + 150ms, 160, b);
     EXPECT_FALSE(history.sample(rx + 70ms));
     history.push(rx + 160ms, 0, a);
-    history.push(rx + 2s, 0, b);
+    EXPECT_TRUE(history.latest().isApprox(b));
+    history.push(rx + 170ms, 1, a);
+    history.push(rx + 180ms, 2, a);
+    history.push(rx + 2s, 2, b);
     EXPECT_FALSE(history.sample(rx + 2s));
     EXPECT_TRUE(history.latest().isApprox(a));
-    EXPECT_FALSE(history.sample(rx));
+    ASSERT_TRUE(history.sample(rx - 10ms));
+    EXPECT_LT(history.sample(rx - 10ms)->angularDistance(a.slerp(0.5, b)), 1e-7);
 }
 
-TEST_F(SerialDriverShutdownTest, AppliesNegativeShiftToBatchedMcuSamples) {
+TEST_F(SerialDriverShutdownTest, AppliesNegativeShiftToOnlineMcuSamples) {
     std::ofstream(config_path_, std::ios::app)
         << "  use_mcu_timestamp: true\n  timeshift_cam_imu: -0.04\n";
     Serial_driver driver(config_path_.string());
     auto first = make_frame(0);
     auto second = make_frame(1);
     second[21] = 80;
-    std::array<uint8_t, 64> batch{};
-    std::copy(first.begin(), first.end(), batch.begin());
-    std::copy(second.begin(), second.end(), batch.begin() + first.size());
+    ASSERT_EQ(write(master_fd_, first.data(), first.size()), 32);
+    std::this_thread::sleep_for(std::chrono::milliseconds(80));
     auto now = std::chrono::steady_clock::now();
-    ASSERT_EQ(write(master_fd_, batch.data(), batch.size()), 64);
+    ASSERT_EQ(write(master_fd_, second.data(), second.size()), 32);
     auto q = driver.read_aligned(now);
     ASSERT_TRUE(q);
     EXPECT_NEAR(q->angularDistance(Eigen::Quaterniond::Identity()), 0.5, 0.2);
@@ -272,4 +277,64 @@ TEST_F(SerialDriverShutdownTest, WorkbenchPersistsSerialShiftAndMode) {
     EXPECT_DOUBLE_EQ(cfg["Serial"]["timeshift_cam_imu"].as<double>(), -8.121e-5);
     EXPECT_FALSE(cfg["timeshift_cam_imu"]);
     EXPECT_NE(manager.to_json().find("\"use_mcu_timestamp\": true"), std::string::npos);
+}
+
+TEST_F(SerialDriverShutdownTest, LegOffsetUsesOppositeSignAndPreservesOtherFields) {
+    const std::string original =
+        "/**:\r\n  ros__parameters:\r\n    protocol: \"infantry\"\r\n"
+        "    timestamp_offset: 0.000  # 秒\r\n    baud_rate: 921600\r\n";
+    std::ofstream(config_path_, std::ios::binary) << original;
+    const auto target = qd::LegOffset::load(config_path_.string());
+    EXPECT_DOUBLE_EQ(qd::LegOffset::from_shift(3), -0.003);
+    EXPECT_DOUBLE_EQ(qd::LegOffset::from_shift(0), 0.0);
+    EXPECT_THROW(target.prepare(60), std::runtime_error);
+    const auto backup = target.write(-3);
+    EXPECT_EQ(qd::LegFile::read(backup).original, original);
+    auto expected = original;
+    expected.replace(original.find("0.000"), 5, "0.003");
+    EXPECT_EQ(qd::LegFile::read(config_path_.string()).original, expected);
+    EXPECT_THROW(target.write(1), std::runtime_error);
+    std::filesystem::remove(backup);
+}
+
+TEST_F(SerialDriverShutdownTest, LegOffsetRejectsOtherProtocolAndDuplicateKeys) {
+    for (const auto& fields : {"    protocol: sentry\n",
+                               "    protocol: infantry\n    timestamp_offset: -0.004\n"}) {
+        std::ofstream(config_path_, std::ios::trunc) << "/**:\n  ros__parameters:\n" << fields
+                                    << "    timestamp_offset: 0.000\n";
+        EXPECT_THROW(qd::LegOffset::load(config_path_.string()), std::runtime_error);
+    }
+}
+
+TEST(PoseTimeline, BatchedSamplesCannotRewriteEarlierPoseTimes) {
+    using namespace std::chrono_literals;
+    qd::PoseTimeline history;
+    const auto start = qd::PoseTimeline::Time{} + 1s;
+    const auto a = Eigen::Quaterniond::Identity();
+    const Eigen::Quaterniond b(Eigen::AngleAxisd(1, Eigen::Vector3d::UnitZ()));
+    history.push(start, 0, a);
+    history.push(start, 10, b);
+    ASSERT_EQ(history.samples().size(), 1u);
+    EXPECT_TRUE(history.latest().isApprox(a));
+    history.push(start + 10ms, 20, b);
+    EXPECT_EQ(history.samples().front().t, start);
+    EXPECT_FALSE(history.sample(start - 1ms));
+}
+
+TEST(TimeShiftResult, RejectsAmbiguousOrInconsistentTimingForLeg) {
+    qd::calibrate::TimeShiftResult result;
+    result.left_ms = 0;
+    result.right_ms = 0;
+    EXPECT_TRUE(result.warning().empty());
+    result.near_high_ms = 6;
+    EXPECT_FALSE(result.warning().empty());
+    result.near_high_ms = 0;
+    result.right_ms = -5;
+    EXPECT_FALSE(result.warning().empty());
+    result.right_ms = 0;
+    result.shift_ms = 3;
+    EXPECT_FALSE(result.warning().empty());
+    result.shift_ms = 0;
+    result.max_interval_error_ms = 3;
+    EXPECT_FALSE(result.warning().empty());
 }

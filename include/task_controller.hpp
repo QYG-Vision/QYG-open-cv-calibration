@@ -16,6 +16,7 @@
 #include "backup_manager.hpp"
 #include "calibrate.hpp"
 #include "config_manager.hpp"
+#include "leg_offset.hpp"
 #include "serial_driver.hpp"
 #include "time_shift_calibrator.hpp"
 
@@ -56,6 +57,8 @@ enum class TaskAction {
     accept_intrinsics,
     reject_intrinsics,
     accept_timeshift,
+    accept_leg_offset,
+    accept_leg_geometry,
 };
 
 /// @brief 任务状态快照，序列化为 JSON 发送给前端
@@ -93,6 +96,12 @@ struct TaskSnapshot {
     std::optional<calibrate::TimeShiftResult> timing_result;
     std::optional<double> candidate_ms;
     double current_ms = 0;
+    std::string geometry_label;
+    std::string geometry_note;
+    std::string leg_path;
+    std::string leg_note;
+    std::optional<double> leg_seconds;
+    std::optional<double> leg_error_deg;
 
     std::string to_json() const;
 };
@@ -106,6 +115,10 @@ public:
     /// @param repo_root   仓库根目录
     TaskController(const std::string& config_path,
                    const std::string& repo_root);
+
+    /// @brief 指定轮腿源配置，仅在工作台启动时设置。
+    /// @param path 轮腿 serial_driver_params.yaml 的本地路径。
+    void set_leg_path(const std::string& path) { leg_path_ = path; }
 
     /// @brief 设置设备是否为 IMG 模式
     void set_image_mode(bool v) { image_mode_ = v; }
@@ -176,6 +189,9 @@ private:
     /// @brief 计算偏移或检验固定值，只有独立验证改善时允许用户写回。
     void compute_timeshift();
 
+    /// @brief 预览此次已确认的主相机参数，独立时间验证后可合并提交。
+    void prepare_geometry();
+
     bool open_serial();
     void close_serial();
 
@@ -192,6 +208,15 @@ private:
     std::optional<calibrate::TimeShiftResult> timing_result_;
     std::optional<double> candidate_ms_;
     std::string timing_config_;
+    std::string leg_path_;
+    std::string leg_note_;
+    std::optional<LegOffset> leg_;
+    std::optional<double> leg_error_deg_;
+    bool leg_improved_ = false;
+    std::string candidate_warning_;
+    std::vector<LegFile> geometry_;
+    std::string geometry_label_;
+    std::string geometry_note_;
 
     std::string serial_status_ = "closed";
     std::string serial_error_message_;
