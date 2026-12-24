@@ -105,6 +105,10 @@ if(BUILD_TESTING)
     target_link_libraries(test_hik_timestamp PRIVATE gtest_main)
     gtest_discover_tests(test_hik_timestamp)
 
+    add_executable(test_time_shift_calibrator tests/unit/test_time_shift_calibrator.cpp)
+    target_link_libraries(test_time_shift_calibrator PRIVATE gtest_main calibration_core)
+    gtest_discover_tests(test_time_shift_calibrator)
+
     add_executable(test_handeye_result tests/unit/test_handeye_result.cpp)
     target_link_libraries(test_handeye_result PRIVATE gtest_main calibration_core)
     gtest_discover_tests(test_handeye_result)
