@@ -6,11 +6,11 @@ pattern_cols: 7
 square_size: 25
 HIK:
   reverse_xy: true
-  enable_frame_rate: false
-  frame_rate: 200
-  exposure_time: 50000
-  gain: 20.0
-  adc_bit_depth: ADCBitDepth_8
+  enable_frame_rate: true
+  frame_rate: 160
+  exposure_time: 5000
+  gain: 16.9
+  adc_bit_depth: device_default
   pixel_format: BayerRG8
 UVC:
   video_path: /dev/video0

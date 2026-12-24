@@ -1,5 +1,7 @@
 #include "hik_camera.hpp"
-#include <opencv2/highgui.hpp>
+#include "hik_timestamp.hpp"
+#include <cmath>
+#include <stdexcept>
 #include <string>
 
 namespace qd::Device {
@@ -10,6 +12,8 @@ Hik_Camera::Hik_Camera(const std::string& config_path): queue_(1) {
 
     auto yaml = YAML::LoadFile(config_path);
     exposure_time_ = yaml["HIK"]["exposure_time"].as<double>();
+    if (!std::isfinite(exposure_time_) || exposure_time_ <= 0)
+        throw std::invalid_argument("HIK.exposure_time 必须为有效正数（微秒）");
     // 枚举设备
     MV_CC_DEVICE_INFO_LIST device_list;
     nRet = MV_CC_EnumDevices(MV_USB_DEVICE, &device_list);
@@ -20,7 +24,7 @@ Hik_Camera::Hik_Camera(const std::string& config_path): queue_(1) {
     while (device_list.nDeviceNum == 0) {
         std::cout << "No camera found!" << std::endl;
         std::cout << std::hex << "Enum state: " << nRet << std::dec << std::endl;
-        cv::waitKey(1000);
+        std::this_thread::sleep_for(std::chrono::seconds(1));
         nRet = MV_CC_EnumDevices(MV_USB_DEVICE, &device_list);
     }
 
@@ -39,13 +43,15 @@ Hik_Camera::Hik_Camera(const std::string& config_path): queue_(1) {
         "AcquisitionFrameRate",
         yaml["HIK"]["frame_rate"].as<double>()
     );
-    MV_CC_SetFloatValue(camera_handle_, "ExposureTime", yaml["HIK"]["exposure_time"].as<double>());
+    if (MV_CC_SetFloatValue(camera_handle_, "ExposureTime", exposure_time_) != MV_OK) {
+        MV_CC_CloseDevice(camera_handle_);
+        MV_CC_DestroyHandle(camera_handle_);
+        throw std::runtime_error("无法设置海康曝光时间，请检查设备配置");
+    }
     MV_CC_SetFloatValue(camera_handle_, "Gain", yaml["HIK"]["gain"].as<double>());
-    MV_CC_SetEnumValueByString(
-        camera_handle_,
-        "ADCBitDepth",
-        yaml["HIK"]["adc_bit_depth"].as<std::string>().c_str()
-    );
+    const auto adc = yaml["HIK"]["adc_bit_depth"].as<std::string>();
+    if (!adc.empty() && adc != "device_default")
+        MV_CC_SetEnumValueByString(camera_handle_, "ADCBitDepth", adc.c_str());
     MV_CC_SetEnumValueByString(
         camera_handle_,
         "PixelFormat",
@@ -73,56 +79,47 @@ Hik_Camera::Hik_Camera(const std::string& config_path): queue_(1) {
     }
 
     daemon_thread_ = std::thread([this]() {
+        bool warned_bad_stamp = false;
         while (running_) {
-            MV_FRAME_OUT raw;
+            MV_FRAME_OUT raw {};
             nRet = MV_CC_GetImageBuffer(camera_handle_, &raw, 1000);
-            // 打上时间戳
-            auto timestamp = std::chrono::steady_clock::now();
-            std::chrono::duration<double, std::micro> half_exposure(exposure_time_ / 2.0);
-            timestamp = timestamp
-                + std::chrono::duration_cast<std::chrono::steady_clock::duration>(half_exposure);
-
             if (nRet != MV_OK) {
                 std::cout << std::hex << "No image data: " << nRet << std::dec << std::endl;
                 continue;
             }
             if (!running_) {
-                if (nRet == MV_OK) {
-                    MV_CC_FreeImageBuffer(camera_handle_, &raw);
-                }
+                MV_CC_FreeImageBuffer(camera_handle_, &raw);
                 break;
             }
+            const auto before = std::chrono::steady_clock::now();
+            const auto wall = std::chrono::system_clock::now();
+            const auto after = std::chrono::steady_clock::now();
+            const auto timestamp = hik_image_time(
+                raw.stFrameInfo.nHostTimeStamp, exposure_time_, wall, before, after
+            );
+            if (!timestamp) {
+                if (!warned_bad_stamp) {
+                    std::cerr << "海康主机时间戳或曝光配置无效，跳过该帧。nHostTimeStamp="
+                              << raw.stFrameInfo.nHostTimeStamp << ", exposure_us="
+                              << exposure_time_ << std::endl;
+                    warned_bad_stamp = true;
+                }
+                MV_CC_FreeImageBuffer(camera_handle_, &raw);
+                // 让工作台仍能处理停止请求，避免以应用取帧时刻代替无效的 SDK 时间戳。
+                queue_.push(CameraData {});
+                continue;
+            }
+            warned_bad_stamp = false;
             cv::Mat img(
                 cv::Size(raw.stFrameInfo.nWidth, raw.stFrameInfo.nHeight),
                 CV_8U,
                 raw.pBufAddr
             );
 
-            // unsigned char *pDataForRGB = (unsigned char*)malloc(raw.stFrameInfo.nExtendWidth *
-            // raw.stFrameInfo.nExtendHeight * 4 + 2048);
-            MV_CC_PIXEL_CONVERT_PARAM cvt_param;
-            cvt_param.nWidth = raw.stFrameInfo.nWidth;
-            cvt_param.nHeight = raw.stFrameInfo.nHeight;
-
-            cvt_param.pSrcData = raw.pBufAddr;
-            cvt_param.nSrcDataLen = raw.stFrameInfo.nFrameLen;
-            cvt_param.enSrcPixelType = raw.stFrameInfo.enPixelType;
-
-            cvt_param.pDstBuffer = img.data;
-            // cvt_param.pDstBuffer = pDataForRGB;
-            cvt_param.nDstBufferSize =
-                raw.stFrameInfo.nExtendWidth * raw.stFrameInfo.nExtendHeight * 4 + 2048;
-            cvt_param.enDstPixelType = PixelType_Gvsp_BGR8_Packed;
-            // nRet = MV_CC_ConvertPixelType(camera_handle_, &cvt_param);
-            // cv::Mat dst_image(
-            //     cv::Size(raw.stFrameInfo.nWidth, raw.stFrameInfo.nHeight),
-            //     CV_8UC3,
-            //     pDataForRGB
-            // );
             cv::Mat dst_image;
             cv::cvtColor(img, dst_image, this->color_code_);
             img = dst_image;
-            queue_.push({ img, timestamp });
+            queue_.push({ img, *timestamp });
 
             // 将pFrame内的数据指针权限进行释放
             MV_CC_FreeImageBuffer(camera_handle_, &raw);
@@ -132,13 +129,13 @@ Hik_Camera::Hik_Camera(const std::string& config_path): queue_(1) {
 
 Hik_Camera::~Hik_Camera() {
     running_ = false;
+    if (daemon_thread_.joinable())
+        daemon_thread_.join();
     if (camera_handle_) {
         MV_CC_StopGrabbing(camera_handle_);
         MV_CC_CloseDevice(camera_handle_);
-        MV_CC_DestroyHandle(&camera_handle_);
+        MV_CC_DestroyHandle(camera_handle_);
     }
-    if (daemon_thread_.joinable())
-        daemon_thread_.join();
 }
 
 cv::Mat Hik_Camera::get_image() {
