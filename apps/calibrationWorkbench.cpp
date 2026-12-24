@@ -9,6 +9,7 @@
 
 #include <chrono>
 #include <csignal>
+#include <exception>
 #include <iostream>
 #include <memory>
 #include <opencv2/core/mat.hpp>
@@ -68,7 +69,13 @@ int main(int argc, char* argv[]) {
     const bool image_mode = (device_type == "IMG");
 
     // 初始化设备
-    auto device_ctx = qd::app::create_device(config_path);
+    qd::app::DeviceContext device_ctx;
+    try {
+        device_ctx = qd::app::create_device(config_path);
+    } catch (const std::exception& error) {
+        std::cerr << "工作台初始化采集设备失败：" << error.what() << std::endl;
+        return 1;
+    }
     auto device = std::move(device_ctx.device);
     int wait_time = device_ctx.wait_time;
 

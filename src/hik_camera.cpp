@@ -1,10 +1,22 @@
 #include "hik_camera.hpp"
 #include "hik_timestamp.hpp"
 #include <cmath>
+#include <memory>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 
 namespace qd::Device {
+
+namespace {
+
+std::string sdk_error(const char* operation, int code) {
+    std::ostringstream message;
+    message << operation << "失败，海康 SDK 返回 0x" << std::hex << static_cast<unsigned int>(code);
+    return message.str();
+}
+
+} // namespace
 
 Hik_Camera::Hik_Camera(const std::string& config_path): queue_(1) {
     auto version = MV_CC_GetSDKVersion();
@@ -15,7 +27,7 @@ Hik_Camera::Hik_Camera(const std::string& config_path): queue_(1) {
     if (!std::isfinite(exposure_time_) || exposure_time_ <= 0)
         throw std::invalid_argument("HIK.exposure_time 必须为有效正数（微秒）");
     // 枚举设备
-    MV_CC_DEVICE_INFO_LIST device_list;
+    MV_CC_DEVICE_INFO_LIST device_list {};
     nRet = MV_CC_EnumDevices(MV_USB_DEVICE, &device_list);
     if (nRet == MV_OK)
         std::cout << std::hex << "Found camera count = " << device_list.nDeviceNum << std::dec
@@ -29,24 +41,40 @@ Hik_Camera::Hik_Camera(const std::string& config_path): queue_(1) {
     }
 
     // 打开设备，创建打开句柄
-    MV_CC_CreateHandle(&camera_handle_, device_list.pDeviceInfo[0]);
-    nRet = MV_CC_OpenDevice(camera_handle_);
+    nRet = MV_CC_CreateHandle(&camera_handle_, device_list.pDeviceInfo[0]);
+    if (nRet != MV_OK)
+        throw std::runtime_error(sdk_error("创建相机句柄", nRet));
 
-    // 配置参数
-    MV_CC_SetBoolValue(
-        camera_handle_,
-        "AcquisitionFrameRateEnable",
-        yaml["HIK"]["enable_frame_rate"].as<bool>()
-    );
-    MV_CC_SetFloatValue(
-        camera_handle_,
-        "AcquisitionFrameRate",
-        yaml["HIK"]["frame_rate"].as<double>()
-    );
-    if (MV_CC_SetFloatValue(camera_handle_, "ExposureTime", exposure_time_) != MV_OK) {
-        MV_CC_CloseDevice(camera_handle_);
-        MV_CC_DestroyHandle(camera_handle_);
-        throw std::runtime_error("无法设置海康曝光时间，请检查设备配置");
+    bool opened = false;
+    const auto close_camera = [&opened](void* handle) {
+        if (opened)
+            MV_CC_CloseDevice(handle);
+        MV_CC_DestroyHandle(handle);
+    };
+    std::unique_ptr<void, decltype(close_camera)> init_handle(camera_handle_, close_camera);
+    nRet = MV_CC_OpenDevice(camera_handle_);
+    if (nRet != MV_OK)
+        throw std::runtime_error(sdk_error("打开相机（请检查设备权限和占用情况）", nRet));
+    opened = true;
+
+    // 曝光中点计算依赖固定曝光。设备支持自动曝光时，先退出自动模式。
+    MVCC_ENUMVALUE exposure_auto {};
+    if (MV_CC_GetEnumValue(camera_handle_, "ExposureAuto", &exposure_auto) == MV_OK &&
+        exposure_auto.nCurValue != MV_EXPOSURE_AUTO_MODE_OFF) {
+        nRet = MV_CC_SetEnumValue(camera_handle_, "ExposureAuto", MV_EXPOSURE_AUTO_MODE_OFF);
+        if (nRet != MV_OK)
+            throw std::runtime_error(sdk_error("关闭自动曝光 (ExposureAuto)", nRet));
+    }
+
+    nRet = MV_CC_SetFloatValue(camera_handle_, "ExposureTime", exposure_time_);
+    if (nRet != MV_OK) {
+        std::ostringstream message;
+        message << sdk_error("设置曝光时间 (ExposureTime)", nRet)
+                << "，请求值 " << exposure_time_ << " µs";
+        MVCC_FLOATVALUE exposure {};
+        if (MV_CC_GetFloatValue(camera_handle_, "ExposureTime", &exposure) == MV_OK)
+            message << "，设备范围 [" << exposure.fMin << ", " << exposure.fMax << "] µs";
+        throw std::runtime_error(message.str());
     }
     MV_CC_SetFloatValue(camera_handle_, "Gain", yaml["HIK"]["gain"].as<double>());
     const auto adc = yaml["HIK"]["adc_bit_depth"].as<std::string>();
@@ -62,6 +90,22 @@ Hik_Camera::Hik_Camera(const std::string& config_path): queue_(1) {
     MV_CC_SetBoolValue(camera_handle_, "ReverseX", reverse_xy);
     MV_CC_SetBoolValue(camera_handle_, "ReverseY", reverse_xy);
 
+    const bool enable_frame_rate = yaml["HIK"]["enable_frame_rate"].as<bool>();
+    nRet = MV_CC_SetBoolValue(camera_handle_, "AcquisitionFrameRateEnable", enable_frame_rate);
+    if (nRet != MV_OK) {
+        std::cerr << sdk_error("设置帧率控制 (AcquisitionFrameRateEnable)", nRet) << std::endl;
+    } else if (enable_frame_rate) {
+        nRet = MV_CC_SetFloatValue(camera_handle_, "AcquisitionFrameRate", yaml["HIK"]["frame_rate"].as<double>());
+        if (nRet != MV_OK)
+            std::cerr << sdk_error("设置帧率 (AcquisitionFrameRate)", nRet) << std::endl;
+    }
+
+    MVCC_FLOATVALUE exposure {};
+    if (MV_CC_GetFloatValue(camera_handle_, "ExposureTime", &exposure) == MV_OK &&
+        std::isfinite(exposure.fCurValue) && exposure.fCurValue > 0) {
+        exposure_time_ = exposure.fCurValue;
+    }
+
     // 获得图像格式
     auto pixel_type = yaml["HIK"]["pixel_format"].as<std::string>();
     const static std::unordered_map<std::string, cv::ColorConversionCodes> type_map = {
@@ -74,9 +118,8 @@ Hik_Camera::Hik_Camera(const std::string& config_path): queue_(1) {
 
     // 开始采集图像
     nRet = MV_CC_StartGrabbing(camera_handle_);
-    if (nRet != MV_OK) {
-        std::cout << "MV_CC_StartGrabbing failed: " << nRet << std::endl;
-    }
+    if (nRet != MV_OK)
+        throw std::runtime_error(sdk_error("开始取流", nRet));
 
     daemon_thread_ = std::thread([this]() {
         bool warned_bad_stamp = false;
@@ -125,6 +168,7 @@ Hik_Camera::Hik_Camera(const std::string& config_path): queue_(1) {
             MV_CC_FreeImageBuffer(camera_handle_, &raw);
         }
     });
+    init_handle.release();
 }
 
 Hik_Camera::~Hik_Camera() {
