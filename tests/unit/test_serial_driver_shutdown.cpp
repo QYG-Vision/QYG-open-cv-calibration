@@ -207,7 +207,7 @@ TEST_F(SerialDriverShutdownTest, SkipsInvalidFrameAndReadsFollowingValidFeedback
 
 TEST(PoseTimeline, WrapDuplicateReorderAndRepeatedQueries) {
     using namespace std::chrono_literals;
-    qd::PoseTimeline history;
+    qd::PoseTimeline history(qd::PoseTimeline::Unit::Milliseconds);
     auto rx = qd::PoseTimeline::Time{} + 1s;
     auto a = Eigen::Quaterniond::Identity();
     Eigen::Quaterniond b(Eigen::AngleAxisd(1, Eigen::Vector3d::UnitZ()));
@@ -233,17 +233,25 @@ TEST(PoseTimeline, WrapDuplicateReorderAndRepeatedQueries) {
     EXPECT_TRUE(history.sample(rx + 175ms));
 }
 
-TEST_F(SerialDriverShutdownTest, AppliesNegativeShiftToBatchedMcuSamples) {
+class BatchedMcuTest : public SerialDriverShutdownTest,
+                       public testing::WithParamInterface<std::string> {};
+
+TEST_P(BatchedMcuTest, AppliesNegativeShiftToBatchedMcuSamples) {
     std::ofstream(config_path_, std::ios::app)
-        << "  use_mcu_timestamp: true\n  timeshift_cam_imu: -0.04\n";
+        << "  use_mcu_timestamp: true\n  timeshift_cam_imu: -0.04\n"
+        << "  mcu_timestamp_unit: " << GetParam() << "\n";
     Serial_driver driver(config_path_.string());
     auto first = make_frame(0);
     auto second = make_frame(1);
-    first[21] = 1;
-    second[21] = 81;
+    // 两帧跨过 uint32 回绕，物理间隔均为 80 ms，中点姿态应相同。
+    const uint32_t half = GetParam() == "us" ? 40000u : 40u;
+    for (unsigned i = 0; i < 4; ++i) {
+        first[18 + i] = static_cast<uint8_t>((0u - half) >> (24 - 8 * i));
+        second[18 + i] = static_cast<uint8_t>(half >> (24 - 8 * i));
+    }
     std::array<uint8_t, 48> batch{};
     std::copy(first.begin(), first.end(), batch.begin());
-    std::copy(second.begin(), second.end(), batch.begin()+24);
+    std::copy(second.begin(), second.end(), batch.begin() + 24);
     auto now = std::chrono::steady_clock::now();
     ASSERT_EQ(write(master_fd_, batch.data(), batch.size()), 48);
     auto q = driver.read_aligned(now);
@@ -251,13 +259,20 @@ TEST_F(SerialDriverShutdownTest, AppliesNegativeShiftToBatchedMcuSamples) {
     EXPECT_NEAR(q->angularDistance(Eigen::Quaterniond::Identity()), 0.5, 0.2);
 }
 
+INSTANTIATE_TEST_SUITE_P(TimestampUnits, BatchedMcuTest, testing::Values("us", "ms"));
+
 TEST_F(SerialDriverShutdownTest, WorkbenchPersistsSerialShiftAndMode) {
     qd::ConfigManager manager(config_path_.string());
     std::string error;
+    EXPECT_NE(manager.to_json().find("\"mcu_timestamp_unit\": \"us\""), std::string::npos);
     ASSERT_TRUE(manager.update_from_json(
-        R"({"Serial":{"use_mcu_timestamp":true,"timeshift_cam_imu":-8.121e-5}})", error));
+        R"({"Serial":{"use_mcu_timestamp":true,"mcu_timestamp_unit":"ms","timeshift_cam_imu":-8.121e-5}})", error));
     auto cfg = YAML::LoadFile(config_path_);
     EXPECT_TRUE(cfg["Serial"]["use_mcu_timestamp"].as<bool>());
+    EXPECT_EQ(cfg["Serial"]["mcu_timestamp_unit"].as<std::string>(), "ms");
+    EXPECT_NE(manager.to_json().find("\"mcu_timestamp_unit\": \"ms\""), std::string::npos);
+    EXPECT_FALSE(manager.update_from_json(R"({"Serial":{"mcu_timestamp_unit":"ns"}})", error));
+    EXPECT_EQ(YAML::LoadFile(config_path_)["Serial"]["mcu_timestamp_unit"].as<std::string>(), "ms");
     EXPECT_DOUBLE_EQ(cfg["Serial"]["timeshift_cam_imu"].as<double>(), -8.121e-5);
     EXPECT_FALSE(cfg["timeshift_cam_imu"]);
     EXPECT_NE(manager.to_json().find("\"use_mcu_timestamp\": true"), std::string::npos);
@@ -265,7 +280,7 @@ TEST_F(SerialDriverShutdownTest, WorkbenchPersistsSerialShiftAndMode) {
 
 TEST(PoseTimeline, RejectsGapsAndClockFallbackDuringCalibration) {
     using namespace std::chrono_literals;
-    qd::PoseTimeline history;
+    qd::PoseTimeline history(qd::PoseTimeline::Unit::Milliseconds);
     const auto start = qd::PoseTimeline::Time{} + 1s;
     const auto q = Eigen::Quaterniond::Identity();
     history.push(start, 1, q);
@@ -276,4 +291,25 @@ TEST(PoseTimeline, RejectsGapsAndClockFallbackDuringCalibration) {
     history.push(start + 50ms, 9000, q);
     EXPECT_FALSE(history.sample(start + 50ms));
     EXPECT_FALSE(history.sample(start));
+}
+
+TEST(PoseTimeline, InterpolatesSubMillisecondSamplesAcrossWrap) {
+    using namespace std::chrono_literals;
+    qd::PoseTimeline history;
+    const auto start = qd::PoseTimeline::Time{} + 1s;
+    const Eigen::Quaterniond a = Eigen::Quaterniond::Identity();
+    const Eigen::Quaterniond b(Eigen::AngleAxisd(1, Eigen::Vector3d::UnitZ()));
+    history.push(start, 0xffffff06u, a);
+    history.push(start + 100us, 0, b);
+    history.push(start + 5ms, 250, b);
+    const auto mid = history.sample(start + 250us);
+    ASSERT_TRUE(mid);
+    EXPECT_LT(mid->angularDistance(a.slerp(0.5, b)), 1e-8);
+    EXPECT_FALSE(history.sample(start + 501us));
+}
+
+TEST_F(SerialDriverShutdownTest, RejectsUnknownTimestampUnitBeforeOpeningPort) {
+    std::ofstream(config_path_, std::ios::app)
+        << "  use_mcu_timestamp: true\n  mcu_timestamp_unit: ns\n";
+    EXPECT_THROW(Serial_driver{config_path_.string()}, std::invalid_argument);
 }

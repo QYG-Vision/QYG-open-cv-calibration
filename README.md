@@ -34,10 +34,13 @@
 
 ### 动态时间偏移标定与补偿验证
 
-**2026-12-24 步兵 Jetson 适配**。当前 `Serial.timeshift_cam_imu` 为 0，尚无实车测量值。
+**2026-12-28 步兵 Jetson 微秒适配**。当前 `Serial.timeshift_cam_imu` 为 0，尚无实车测量值。
 海康取 SDK 主机时间戳（ms）减半曝光，再转换到单调时钟。按电控侧 Fight 模式说明，
-`mcu_timestamp` 对应本地 BMI088 三轴姿态解算完成后的发布时间（ms），yaw 无额外 CAN 延迟。
-`Serial.use_mcu_timestamp` 应保持开启。主工程内构建时直接使用 `rm_utils` 的同步器，
+`mcu_timestamp` 对应本地 BMI088 三轴姿态解算完成后的发布时间（默认 µs），yaw 无额外 CAN 延迟。
+`Serial.use_mcu_timestamp` 应保持开启。工作台「高级配置」可选 MCU 时间戳单位，保存后重启串口任务。
+`Serial.mcu_timestamp_unit` 默认 `us`，对应 ROS 的 `qd24-a5-5a-us`。旧毫秒固件显式选择
+`ms`，对应 `qd24-a5-5a`。切换后重新采集时间偏移数据，原先按接收时间运行的配置仍可关闭同步。
+主工程内构建时直接使用 `rm_utils` 的同步器，
 单独检出本仓库时使用 `standalone` 中的同版副本。修改相机配置后请重启工作台。
 
 1. 使用实时相机和连续姿态反馈，先完成内参和手眼验证。工作台会读取当前配置和启动目录中的
@@ -245,6 +248,7 @@ Serial:                   # 手眼及时间偏移任务
   port_name: /dev/serial/by-id/usb-Echo_Echo_385533403134-if00
   baud_rate: 921600
   use_mcu_timestamp: true
+  mcu_timestamp_unit: us  # 旧毫秒固件为 ms
   timeshift_cam_imu: 0.0   # 秒，按图像时刻加偏移查询姿态
 
 camera_calib_save_path: ./camera_calib_images

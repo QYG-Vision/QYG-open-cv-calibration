@@ -14,9 +14,14 @@ public:
     using Clock = std::chrono::steady_clock;
     using Time = Clock::time_point;
 
+    using Unit = utils::TimeSynchronizer::Unit;
+
+    /// @brief 一个姿态历史只接受同一单位的 MCU 计数。
+    explicit PoseTimeline(Unit unit = Unit::Microseconds) : sync_(unit) {}
+
     /// @brief 添加一份步兵姿态。未启用 MCU 同步时使用接收时刻，零计数回退帧不参与标定。
     /// @param rx 本批串口数据的主机接收时刻。
-    /// @param tick 姿态解算后的发布计数（毫秒），未启用 MCU 同步时传空。
+    /// @param tick 姿态解算后的原始发布计数（默认微秒），未启用 MCU 同步时传空。
     /// @param q 该次采样对应的单位四元数。
     void push(Time rx, std::optional<uint32_t> tick, const Eigen::Quaterniond& q) {
         using namespace std::chrono;

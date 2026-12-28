@@ -16,6 +16,13 @@ Serial_driver::Serial_driver(const std::string& config_path) {
     auto baud_rate = yaml["Serial"]["baud_rate"].as<int>();
 
     use_mcu_ = yaml["Serial"]["use_mcu_timestamp"].as<bool>(false);
+    const auto unit = yaml["Serial"]["mcu_timestamp_unit"].as<std::string>("us");
+    if (unit != "us" && unit != "ms")
+        throw std::invalid_argument("Serial.mcu_timestamp_unit must be us or ms");
+    const bool microseconds = unit == "us";
+    using Unit = qd::PoseTimeline::Unit;
+    timeline_ = qd::PoseTimeline(microseconds ? Unit::Microseconds : Unit::Milliseconds);
+    fmt::print("MCU timestamp unit: {}, sync enabled: {}\n", unit, use_mcu_);
     const double shift = yaml["Serial"]["timeshift_cam_imu"].as<double>(0.0);
     if (!std::isfinite(shift) || std::abs(shift) > 5)
         throw std::invalid_argument("Serial.timeshift_cam_imu must be within +/-5 seconds");
@@ -43,7 +50,7 @@ Serial_driver::Serial_driver(const std::string& config_path) {
 
     // 24 字节协议直接传输弧度；与主工程 setRPY(roll, pitch, yaw) 同号。
     // pitch 向下为正，不能再沿用旧协议的取负和度转弧度逻辑。
-    daemon_thread_ = std::thread([this]() {
+    daemon_thread_ = std::thread([this, microseconds]() {
         std::vector<qd::qdproto::GimbalFeedbackRadians> batch;
         while (running_) {
             const int n = uart_transporter->read(tmp_buffer_, sizeof(tmp_buffer_));
@@ -63,8 +70,12 @@ Serial_driver::Serial_driver(const std::string& config_path) {
                 for (const auto& fb : batch) {
                     const auto q = rpyToQuat(fb.roll_radians, fb.pitch_radians, fb.yaw_radians);
                     const uint32_t age = last - fb.mcu_timestamp;
-                    const bool same_batch = use_mcu_ && last && fb.mcu_timestamp && age <= 200;
-                    const auto time = rx - std::chrono::milliseconds(same_batch ? age : 0);
+                    // 先按 uint32 展开同批回绕，再转为物理时长，保留亚毫秒间隔。
+                    const auto elapsed = microseconds ? std::chrono::microseconds(age)
+                                                      : std::chrono::milliseconds(age);
+                    const bool same_batch = use_mcu_ && last && fb.mcu_timestamp
+                        && elapsed <= std::chrono::milliseconds(200);
+                    const auto time = same_batch ? rx - elapsed : rx;
                     timeline_.push(time, use_mcu_ ? std::optional<uint32_t>(fb.mcu_timestamp)
                                                  : std::nullopt, q);
                 }

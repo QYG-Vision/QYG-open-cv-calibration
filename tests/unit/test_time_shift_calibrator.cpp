@@ -60,7 +60,7 @@ Serial: {use_mcu_timestamp: true, timeshift_cam_imu: 0.0}
         for (int t = 0; t <= 5000; t += 5) {
             const auto stamp = start + std::chrono::milliseconds(t);
             const double angle = 0.09 * std::sin(2 * CV_PI * hz * t / 1000);
-            poses.push(stamp, 1000 + t, Eigen::Quaterniond(
+            poses.push(stamp, 1000000 + t * 1000, Eigen::Quaterniond(
                 Eigen::AngleAxisd(angle, Eigen::Vector3d::UnitZ())));
             if (t >= 100 && t <= 4900 && t % 100 == 0) {
                 auto image = board(angle);

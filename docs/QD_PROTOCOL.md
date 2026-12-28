@@ -36,7 +36,7 @@ float32 定长帧**，对齐本工作区主工程的以下实现：
 | 6 | 4 | `pitch` | `float32` | rad，向下为正，大端 |
 | 10 | 4 | `yaw` | `float32` | rad，向左为正，大端 |
 | 14 | 4 | `bullet_speed` | `float32` | m/s，大端 |
-| 18 | 4 | `mcu_timestamp` | `uint32` | 姿态解算完成后的发布时间，ms，大端 |
+| 18 | 4 | `mcu_timestamp` | `uint32` | 姿态解算完成后的发布时间，默认 µs，大端 |
 | 22 | 1 | `check_byte` | `uint8` | 预留，不参与校验，不要求为零 |
 | 23 | 1 | `tail_byte` | `uint8` | 固定 `0x5A` |
 
@@ -80,12 +80,15 @@ q = rpyToQuat(feedback.roll_radians, feedback.pitch_radians, feedback.yaw_radian
 2026-12-05 起，帧头由 `0xFF` 改为 `0xA5`，帧尾由 `0x0D` 改为 `0x5A`。
 24 字节布局与字段编码不变；旧帧头或旧帧尾均被拒绝，电控、主工程与标定工具须同步升级。
 
-## 2026-12-24 步兵 Fight 模式时间戳
+## 2026-12-28 步兵 Fight 模式时间戳
 
 根据电控侧提供的说明，云台板本地 BMI088 的三轴姿态来自同一次解算。
 `mcu_timestamp` 标记解算完成后的发布时间。原始传感器采样早于此时刻，USB 发送也有自己的时刻。
 yaw 无额外 CAN 链路，三轴共用同一份四元数和时间戳。重复快照须保留原发布计数。
 
+- 默认 `Serial.mcu_timestamp_unit: us` 配合主工程 `wire_format: qd24-a5-5a-us`。旧毫秒固件分别选 `ms` 和 `qd24-a5-5a`。
+  计数单位由配置指定，帧内没有单位标志。微秒模式下 uint32 每 4294.967296 秒回绕。
+  一次读到多帧时，按末帧和各帧计数的无符号差还原接收间隔，允许的最大间隔始终为 200 ms。
 - 当前配置开启 `Serial.use_mcu_timestamp`，按主工程 `TimeSynchronizer::map_pose`
   将计数映射到主机单调时钟。旧配置未配置开关时按接收时间处理，切换基准后需重测。
 - 正常展开 uint32 回绕。重复计数、孤立倒退和零值回退帧不进入标定缓存。

@@ -25,7 +25,7 @@ struct QdReceiveFrame {
     uint8_t pitch_raw[4]{};            // float32，rad，向下为正，大端
     uint8_t yaw_raw[4]{};              // float32，rad，向左为正，大端
     uint8_t bullet_speed_raw[4]{};     // float32，m/s，大端
-    uint8_t mcu_timestamp_raw[4]{};    // 同次姿态解算的发布时间，uint32 ms，大端
+    uint8_t mcu_timestamp_raw[4]{};    // 同次姿态解算的发布时间，uint32 大端，默认 us，旧版 ms
     uint8_t check_byte{0};             // 预留校验位
     uint8_t tail_byte{0x5A};           // 帧尾 0x5A
 };
@@ -41,7 +41,7 @@ static_assert(offsetof(QdReceiveFrame, mcu_timestamp_raw) == 18, "Invalid mcu_ti
 static_assert(offsetof(QdReceiveFrame, check_byte) == 22, "Invalid check_byte offset");
 static_assert(offsetof(QdReceiveFrame, tail_byte) == 23, "Invalid tail_byte offset");
 
-/** @brief 与主工程 TF 同号的云台反馈；角度为 rad，弹速为 m/s，时间戳为 ms。 */
+/** @brief 与主工程 TF 同号的云台反馈；角度为 rad，弹速为 m/s，时间戳为原始计数（默认 us）。 */
 struct GimbalFeedbackRadians {
     float roll_radians{0.0F};
     float pitch_radians{0.0F};
