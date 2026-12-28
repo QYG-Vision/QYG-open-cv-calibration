@@ -82,17 +82,16 @@ Hik_Camera::Hik_Camera(const std::string& config_path): queue_(1) {
                 MV_CC_FreeImageBuffer(camera_handle_, &raw);
                 break;
             }
+            // 帧的时间来源只有 SDK 主机戳。相邻的时钟读数用于映射到姿态时间轴。
+            const auto host_ms = raw.stFrameInfo.nHostTimeStamp;
             const auto before = std::chrono::steady_clock::now();
             const auto wall = std::chrono::system_clock::now();
             const auto after = std::chrono::steady_clock::now();
-            const auto timestamp = hik_image_time(
-                raw.stFrameInfo.nHostTimeStamp, exposure_time_, wall, before, after
-            );
+            const auto timestamp = hik_image_time(host_ms, exposure_time_, wall, before, after);
             if (!timestamp) {
                 if (!warned_bad_stamp) {
                     std::cerr << "海康主机时间戳或曝光配置无效，跳过该帧。nHostTimeStamp="
-                              << raw.stFrameInfo.nHostTimeStamp << ", exposure_us="
-                              << exposure_time_ << std::endl;
+                              << host_ms << ", exposure_us=" << exposure_time_ << std::endl;
                     warned_bad_stamp = true;
                 }
                 MV_CC_FreeImageBuffer(camera_handle_, &raw);
@@ -141,13 +140,14 @@ Hik_Camera::Hik_Camera(const std::string& config_path): queue_(1) {
 
 Hik_Camera::~Hik_Camera() {
     running_ = false;
+    // 等取帧线程归还最后一个 SDK 缓冲区，再关闭和销毁相机句柄。
+    if (daemon_thread_.joinable())
+        daemon_thread_.join();
     if (camera_handle_) {
         MV_CC_StopGrabbing(camera_handle_);
         MV_CC_CloseDevice(camera_handle_);
-        MV_CC_DestroyHandle(&camera_handle_);
+        MV_CC_DestroyHandle(camera_handle_);
     }
-    if (daemon_thread_.joinable())
-        daemon_thread_.join();
 }
 
 cv::Mat Hik_Camera::get_image() {

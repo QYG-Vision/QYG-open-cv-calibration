@@ -1,7 +1,7 @@
 #pragma once
 
+#include "hik_sdk_timestamp.hpp"
 #include <chrono>
-#include <cmath>
 #include <cstdint>
 #include <optional>
 
@@ -23,20 +23,14 @@ inline std::optional<std::chrono::steady_clock::time_point> hik_image_time(
     std::chrono::steady_clock::time_point after
 ) {
     using namespace std::chrono;
-    // 主机戳只有毫秒精度，允许一个刻度的取整差。先检查范围再转成高精度时长。
-    if (host_ms <= 0 || host_ms > duration_cast<milliseconds>(wall.time_since_epoch()).count() + 1
-        || !std::isfinite(exposure_us) || exposure_us <= 0.0 || after < before) {
+    const auto image_wall = hik_exposure_midpoint(host_ms, exposure_us, wall);
+    if (!image_wall || after < before) {
         return std::nullopt;
     }
 
-    const duration<double, std::micro> half_exposure(exposure_us / 2.0);
-    if (milliseconds(host_ms) <= half_exposure) {
-        return std::nullopt;
-    }
-    const auto image_wall = system_clock::time_point(milliseconds(host_ms))
-        - duration_cast<system_clock::duration>(half_exposure);
+    // 此处只转换时钟，曝光补偿已在系统时钟上完成。
     const auto steady = before + (after - before) / 2;
-    const auto age = duration_cast<steady_clock::duration>(wall - image_wall);
+    const auto age = duration_cast<steady_clock::duration>(wall - *image_wall);
     if (age >= steady.time_since_epoch()) {
         return std::nullopt;
     }
