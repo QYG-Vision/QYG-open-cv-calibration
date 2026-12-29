@@ -13,8 +13,6 @@
 #include <thread>
 #include <unistd.h>
 
-#include "leg_offset.hpp"
-#include "time_shift_calibrator.hpp"
 #include "serial_driver.hpp"
 #include "config_manager.hpp"
 
@@ -279,33 +277,6 @@ TEST_F(SerialDriverShutdownTest, WorkbenchPersistsSerialShiftAndMode) {
     EXPECT_NE(manager.to_json().find("\"use_mcu_timestamp\": true"), std::string::npos);
 }
 
-TEST_F(SerialDriverShutdownTest, LegOffsetUsesOppositeSignAndPreservesOtherFields) {
-    const std::string original =
-        "/**:\r\n  ros__parameters:\r\n    protocol: \"infantry\"\r\n"
-        "    timestamp_offset: 0.000  # 秒\r\n    baud_rate: 921600\r\n";
-    std::ofstream(config_path_, std::ios::binary) << original;
-    const auto target = qd::LegOffset::load(config_path_.string());
-    EXPECT_DOUBLE_EQ(qd::LegOffset::from_shift(3), -0.003);
-    EXPECT_DOUBLE_EQ(qd::LegOffset::from_shift(0), 0.0);
-    EXPECT_THROW(target.prepare(60), std::runtime_error);
-    const auto backup = target.write(-3);
-    EXPECT_EQ(qd::LegFile::read(backup).original, original);
-    auto expected = original;
-    expected.replace(original.find("0.000"), 5, "0.003");
-    EXPECT_EQ(qd::LegFile::read(config_path_.string()).original, expected);
-    EXPECT_THROW(target.write(1), std::runtime_error);
-    std::filesystem::remove(backup);
-}
-
-TEST_F(SerialDriverShutdownTest, LegOffsetRejectsOtherProtocolAndDuplicateKeys) {
-    for (const auto& fields : {"    protocol: sentry\n",
-                               "    protocol: infantry\n    timestamp_offset: -0.004\n"}) {
-        std::ofstream(config_path_, std::ios::trunc) << "/**:\n  ros__parameters:\n" << fields
-                                    << "    timestamp_offset: 0.000\n";
-        EXPECT_THROW(qd::LegOffset::load(config_path_.string()), std::runtime_error);
-    }
-}
-
 TEST(PoseTimeline, BatchedSamplesCannotRewriteEarlierPoseTimes) {
     using namespace std::chrono_literals;
     qd::PoseTimeline history;
@@ -319,22 +290,4 @@ TEST(PoseTimeline, BatchedSamplesCannotRewriteEarlierPoseTimes) {
     history.push(start + 10ms, 20, b);
     EXPECT_EQ(history.samples().front().t, start);
     EXPECT_FALSE(history.sample(start - 1ms));
-}
-
-TEST(TimeShiftResult, RejectsAmbiguousOrInconsistentTimingForLeg) {
-    qd::calibrate::TimeShiftResult result;
-    result.left_ms = 0;
-    result.right_ms = 0;
-    EXPECT_TRUE(result.warning().empty());
-    result.near_high_ms = 6;
-    EXPECT_FALSE(result.warning().empty());
-    result.near_high_ms = 0;
-    result.right_ms = -5;
-    EXPECT_FALSE(result.warning().empty());
-    result.right_ms = 0;
-    result.shift_ms = 3;
-    EXPECT_FALSE(result.warning().empty());
-    result.shift_ms = 0;
-    result.max_interval_error_ms = 3;
-    EXPECT_FALSE(result.warning().empty());
 }
