@@ -377,6 +377,56 @@ TEST(PoseTimeline, SamePhysicalIntervalsUseIdenticalTimingAndGapLimits) {
     }
 }
 
+TEST(PoseTimeline, HostClockStepsStartNewSegmentsWithoutLosingOneSecond) {
+    using namespace std::chrono_literals;
+    const auto rx = qd::PoseTimeline::Time {} + 1s;
+    const auto wall = qd::PoseTimeline::WallTime {} + 10s;
+    const auto q = Eigen::Quaterniond::Identity();
+    qd::PoseTimeline history;
+    history.push_batch(rx, wall, { { 0, q } });
+    history.push_batch(rx + 5ms, wall + 5ms - 1s, { { 5000, q } });
+    history.push_batch(rx + 10ms, wall + 10ms - 1s, { { 10000, q } });
+    history.push_batch(rx + 15ms, wall + 15ms, { { 15000, q } });
+    ASSERT_EQ(history.samples().size(), 4u);
+    EXPECT_FALSE(history.sample(rx + 2ms));
+    EXPECT_TRUE(history.covers(rx + 5ms, rx + 10ms));
+    EXPECT_FALSE(history.covers(rx + 10ms, rx + 15ms));
+    EXPECT_EQ(history.samples().back().t, rx + 15ms);
+}
+
+TEST(PoseTimeline, RejectsFrozenTicksUntilProgressInBothUnits) {
+    using namespace std::chrono_literals;
+    const auto start = qd::PoseTimeline::Time {} + 1s;
+    const auto q = Eigen::Quaterniond::Identity();
+    for (auto unit: { qd::McuTimestampUnit::Microseconds, qd::McuTimestampUnit::Milliseconds }) {
+        qd::PoseTimeline history(unit);
+        history.push(start, 42, q);
+        history.push(start + 210ms, 42, q);
+        history.push(start + 211ms, 42, q);
+        ASSERT_EQ(history.samples().size(), 1u);
+        EXPECT_EQ(history.samples().front().t, start);
+        EXPECT_FALSE(history.sample(start + 211ms));
+        history.push(start + 220ms, 43, q);
+        ASSERT_EQ(history.samples().size(), 2u);
+        EXPECT_EQ(history.samples().back().t, start + 220ms);
+        EXPECT_TRUE(history.samples().back().starts_segment);
+        EXPECT_FALSE(history.covers(start, start + 220ms));
+    }
+}
+
+TEST(PoseTimeline, KeepsFifteenSecondsAtTwoKilohertz) {
+    using namespace std::chrono_literals;
+    qd::PoseTimeline history;
+    const auto start = qd::PoseTimeline::Time {} + 1s;
+    const auto q = Eigen::Quaterniond::Identity();
+    for (uint32_t tick = 0; tick <= 16'000'000; tick += 500)
+        history.push(start + std::chrono::microseconds(tick), tick, q);
+    ASSERT_FALSE(history.samples().empty());
+    EXPECT_EQ(history.samples().front().t, start + 1s);
+    EXPECT_TRUE(history.covers(start + 2s, start + 16s));
+    EXPECT_LE(history.samples().size(), 30001u);
+}
+
 TEST(PoseTimeline, RestartsDoNotInterpolateAcrossClockSegments) {
     using namespace std::chrono_literals;
     const auto rx = qd::PoseTimeline::Time {} + 1s;
@@ -392,4 +442,65 @@ TEST(PoseTimeline, RestartsDoNotInterpolateAcrossClockSegments) {
     EXPECT_TRUE(history.covers(rx + 3ms, rx + 4ms));
     history.push(rx + 300ms, 4000, q);
     EXPECT_TRUE(history.samples().empty());
+}
+
+TEST(McuRateMonitor, UsesBatchTailsAndRawTicksAcrossWrapInBothUnits) {
+    using namespace std::chrono_literals;
+    using Unit = qd::McuTimestampUnit;
+    const auto start = qd::PoseTimeline::Time{} + 1s;
+    const auto q = Eigen::Quaterniond::Identity();
+    for (const auto unit : {Unit::Microseconds, Unit::Milliseconds}) {
+        const uint32_t scale = unit == Unit::Microseconds ? 1000 : 1;
+        const auto wrong = unit == Unit::Microseconds ? Unit::Milliseconds : Unit::Microseconds;
+        qd::McuRateMonitor monitor, host;
+        for (uint32_t i = 0; i <= 10; ++i) {
+            const auto now = start + i * 50ms;
+            const uint32_t tick = (50 * i - 250) * scale;
+            const std::vector<qd::PoseTimeline::McuPose> batch {
+                {tick - 25 * scale, q}, {tick, q}, {tick, q}, {tick - scale, q}
+            };
+            EXPECT_EQ(monitor.observe(now, batch, wrong), i == 10);
+            EXPECT_FALSE(host.observe(now, batch, std::nullopt));
+            EXPECT_FALSE(host.mismatch());
+            const auto stats = monitor.reading(now);
+            EXPECT_EQ(stats.duplicates, i + 1);
+            EXPECT_EQ(stats.out_of_order, i + 1);
+            if (i < 5) {
+                EXPECT_FALSE(stats.detected);
+            } else {
+                EXPECT_EQ(stats.detected, unit);
+                EXPECT_DOUBLE_EQ(stats.pose_hz, 40.0);
+                EXPECT_DOUBLE_EQ(stats.ticks_per_second, 1000.0 * scale);
+            }
+        }
+        EXPECT_TRUE(monitor.mismatch());
+        EXPECT_FALSE(monitor.observe(start + 1200ms, {{0, q}}, wrong));
+        EXPECT_TRUE(monitor.mismatch());
+        EXPECT_FALSE(monitor.reading(start + 1200ms).detected);
+    }
+}
+
+TEST(McuRateMonitor, FreezesAndRestartsCannotReuseAnOldWindow) {
+    using namespace std::chrono_literals;
+    using Unit = qd::McuTimestampUnit;
+    const auto start = qd::PoseTimeline::Time{} + 1s;
+    const auto q = Eigen::Quaterniond::Identity();
+    qd::McuRateMonitor monitor;
+    for (uint32_t i = 0; i <= 10; ++i)
+        monitor.observe(start + i * 25ms, {{1000U + i * 25U, q}}, Unit::Milliseconds);
+    EXPECT_EQ(monitor.reading(start + 250ms).detected, Unit::Milliseconds);
+    monitor.observe(start + 800ms, {{1250U, q}}, Unit::Milliseconds);
+    const auto stale = monitor.reading(start + 800ms);
+    EXPECT_TRUE(stale.stale);
+    EXPECT_FALSE(stale.detected);
+    EXPECT_EQ(stale.duplicates, 1u);
+    EXPECT_FALSE(monitor.observe(start + 810ms, {{0, q}, {1, q}, {2, q}}, Unit::Milliseconds));
+    EXPECT_FALSE(monitor.reading(start + 810ms).detected);
+    for (uint32_t i = 1; i <= 10; ++i)
+        monitor.observe(start + 810ms + i * 25ms, {{2 + i * 25U, q}}, Unit::Milliseconds);
+    const auto fresh = monitor.reading(start + 1060ms);
+    EXPECT_FALSE(fresh.stale);
+    EXPECT_FALSE(fresh.mismatch);
+    EXPECT_EQ(fresh.detected, Unit::Milliseconds);
+    EXPECT_EQ(fresh.out_of_order, 3u);
 }

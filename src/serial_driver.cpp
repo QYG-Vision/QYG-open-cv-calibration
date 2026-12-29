@@ -9,6 +9,83 @@
 #include <stdexcept>
 #include <vector>
 
+namespace qd {
+
+bool McuRateMonitor::observe(PoseTimeline::Time rx, const std::vector<PoseTimeline::McuPose>& batch,
+                             std::optional<McuTimestampUnit> configured) {
+    using namespace std::chrono_literals;
+    if (batch.empty()) return false;
+    bool restart = !last_tick_;
+    for (const auto& pose : batch) {
+        if (last_tick_) {
+            const uint32_t delta = pose.tick - *last_tick_;
+            if (delta == 0) {
+                ++stats_.duplicates;
+                backwards_ = 0;
+                continue;
+            }
+            if (delta >= 0x80000000U) {
+                ++stats_.out_of_order;
+                // 同一个旧包反复到达不能触发重启，等待新计数连续前进。
+                const uint32_t step = pose.tick - backward_tick_;
+                if (!backwards_ || step >= 0x80000000U)
+                    backwards_ = 1;
+                else if (step != 0)
+                    ++backwards_;
+                backward_tick_ = pose.tick;
+                if (backwards_ < 3) continue;
+                restart = true;
+            }
+            if (rx - last_advance_ > TIMEOUT || delta > 2'000'000U) restart = true;
+        }
+        backwards_ = 0;
+        last_advance_ = rx;
+        last_tick_ = pose.tick;
+        ++changes_;
+    }
+
+    // 首批可能已在串口积压，取批尾为基准。重启、断流后重新计时，保留累计诊断。
+    if (restart) {
+        stats_.ticks_per_second = stats_.pose_hz = 0;
+        stats_.detected.reset();
+        mismatch_pending_ = false;
+    } else if (last_advance_ - start_ < 250ms || changes_ < 8) {
+        return false;
+    } else {
+        const double seconds = std::chrono::duration<double>(last_advance_ - start_).count();
+        stats_.ticks_per_second = (*last_tick_ - start_tick_) / seconds;
+        stats_.pose_hz = changes_ / seconds;
+        const auto rate = stats_.ticks_per_second;
+        if (rate >= 500'000 && rate <= 2'000'000)
+            stats_.detected = McuTimestampUnit::Microseconds;
+        else if (rate >= 500 && rate <= 2'000)
+            stats_.detected = McuTimestampUnit::Milliseconds;
+        else
+            stats_.detected.reset();
+    }
+    start_ = last_advance_;
+    start_tick_ = *last_tick_;
+    changes_ = 0;
+    // 连续两窗不符才报警，防止单次调度延迟误判。已经混入错误单位的任务必须重采。
+    const bool mismatch = configured && stats_.detected && configured != stats_.detected;
+    const bool alarm = mismatch && mismatch_pending_ && !stats_.mismatch;
+    stats_.mismatch |= alarm;
+    mismatch_pending_ = mismatch;
+    return alarm;
+}
+
+McuRateMonitor::Reading McuRateMonitor::reading(PoseTimeline::Time now) const {
+    auto result = stats_;
+    if (last_tick_ && now - last_advance_ > TIMEOUT) {
+        result.stale = true;
+        result.ticks_per_second = result.pose_hz = 0;
+        result.detected.reset();
+    }
+    return result;
+}
+
+} // namespace qd
+
 Serial_driver::Serial_driver(const std::string& config_path) {
     auto yaml = YAML::LoadFile(config_path);
 
@@ -26,7 +103,7 @@ Serial_driver::Serial_driver(const std::string& config_path) {
     const double shift = yaml["Serial"]["timeshift_cam_imu"].as<double>(0.0);
     if (!std::isfinite(shift) || std::abs(shift) > 5)
         throw std::invalid_argument("Serial.timeshift_cam_imu must be within +/-5 seconds");
-    shift_ = std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+    shift_ = std::chrono::round<std::chrono::steady_clock::duration>(
         std::chrono::duration<double>(shift));
 
     // debug
@@ -53,6 +130,7 @@ Serial_driver::Serial_driver(const std::string& config_path) {
     daemon_thread_ = std::thread([this]() {
         std::vector<qd::PoseTimeline::McuPose> batch;
         batch.reserve(sizeof(tmp_buffer_) / sizeof(qd::qdproto::QdReceiveFrame) + 1);
+        const auto configured = use_mcu_ ? std::optional(timestamp_unit()) : std::nullopt;
         while (running_) {
             const auto capacity =
                 use_mcu_ ? sizeof(tmp_buffer_) : sizeof(qd::qdproto::QdReceiveFrame);
@@ -73,12 +151,14 @@ Serial_driver::Serial_driver(const std::string& config_path) {
                     if (!fb.pose_valid())
                         continue;
                     const auto q = rpyToQuat(fb.roll_radians, fb.pitch_radians, fb.yaw_radians);
-                    if (use_mcu_)
-                        batch.push_back({ fb.mcu_timestamp, q });
-                    else
+                    batch.push_back({ fb.mcu_timestamp, q });
+                    if (!use_mcu_)
                         timeline_.push(rx, std::nullopt, q);
                 }
-                if (!batch.empty())
+                if (rate_monitor_.observe(rx, batch, configured)) {
+                    fmt::print(stderr, "MCU 计数速率与时间戳单位不符，请核对电控和配置后重启任务。\n");
+                }
+                if (use_mcu_ && !batch.empty())
                     timeline_.push_batch(rx, wall, batch);
             }
             ready_.notify_all();
@@ -109,7 +189,10 @@ Eigen::Quaterniond Serial_driver::read(std::chrono::steady_clock::time_point tim
 std::optional<Eigen::Quaterniond> Serial_driver::read_aligned(qd::PoseTimeline::Time timestamp) {
     const auto target = timestamp + shift_;
     std::unique_lock<std::mutex> lock(mutex_);
-    ready_.wait_for(lock, std::chrono::milliseconds(100), [&] { return !timeline_.pending(target); });
+    ready_.wait_for(lock, std::chrono::milliseconds(100), [&] {
+        return rate_monitor_.mismatch() || !timeline_.pending(target);
+    });
+    if (rate_monitor_.mismatch()) return {};
     return timeline_.sample(target);
 }
 

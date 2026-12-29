@@ -1,6 +1,8 @@
 #include "hik_camera.hpp"
 #include "hik_timestamp.hpp"
+#include <cmath>
 #include <opencv2/highgui.hpp>
+#include <stdexcept>
 #include <string>
 
 namespace qd::Device {
@@ -10,7 +12,10 @@ Hik_Camera::Hik_Camera(const std::string& config_path): queue_(1) {
     std::cout << "HIK SDK version: " << std::hex << version << std::dec << std::endl;
 
     auto yaml = YAML::LoadFile(config_path);
-    exposure_time_ = yaml["HIK"]["exposure_time"].as<double>();
+    const double requested_us = yaml["HIK"]["exposure_time"].as<double>();
+    if (!std::isfinite(requested_us) || requested_us <= 0.0) {
+        throw std::invalid_argument("HIK.exposure_time 必须为正的微秒数");
+    }
     // 枚举设备
     MV_CC_DEVICE_INFO_LIST device_list;
     nRet = MV_CC_EnumDevices(MV_USB_DEVICE, &device_list);
@@ -40,7 +45,6 @@ Hik_Camera::Hik_Camera(const std::string& config_path): queue_(1) {
         "AcquisitionFrameRate",
         yaml["HIK"]["frame_rate"].as<double>()
     );
-    MV_CC_SetFloatValue(camera_handle_, "ExposureTime", exposure_time_);
     MV_CC_SetFloatValue(camera_handle_, "Gain", yaml["HIK"]["gain"].as<double>());
     MV_CC_SetEnumValueByString(
         camera_handle_,
@@ -52,6 +56,27 @@ Hik_Camera::Hik_Camera(const std::string& config_path): queue_(1) {
         "PixelFormat",
         yaml["HIK"]["pixel_format"].as<std::string>().c_str()
     );
+
+    // 与实车相同。帧内无曝光信息时，仅允许使用已确认的手动曝光回读值。
+    MVCC_ENUMVALUE mode {};
+    const bool fixed = MV_CC_GetEnumValue(camera_handle_, "ExposureAuto", &mode) == MV_OK
+        && mode.nCurValue == MV_EXPOSURE_AUTO_MODE_OFF;
+    const int manual = fixed
+        ? MV_OK
+        : MV_CC_SetEnumValueByString(camera_handle_, "ExposureAuto", "Off");
+    const int write = manual == MV_OK
+        ? MV_CC_SetFloatValue(camera_handle_, "ExposureTime", static_cast<float>(requested_us))
+        : manual;
+    MVCC_FLOATVALUE exposure {};
+    const auto read = MV_CC_GetFloatValue(camera_handle_, "ExposureTime", &exposure);
+    const bool verified = manual == MV_OK && read == MV_OK && std::isfinite(exposure.fCurValue)
+        && exposure.fCurValue > 0.0f;
+    exposure_time_ = verified ? exposure.fCurValue : 0.0;
+    if (write != MV_OK || !verified || std::abs(exposure.fCurValue - requested_us) > 1.0) {
+        std::cerr << "海康曝光请求 " << requested_us << " µs，回读 " << exposure.fCurValue
+                  << " µs，手动模式、写入、读取返回码 " << manual << ", " << write << ", "
+                  << read << std::endl;
+    }
 
     // 获得图像格式
     auto pixel_type = yaml["HIK"]["pixel_format"].as<std::string>();
@@ -87,11 +112,14 @@ Hik_Camera::Hik_Camera(const std::string& config_path): queue_(1) {
             const auto before = std::chrono::steady_clock::now();
             const auto wall = std::chrono::system_clock::now();
             const auto after = std::chrono::steady_clock::now();
-            const auto timestamp = hik_image_time(host_ms, exposure_time_, wall, before, after);
+            const double frame_us = raw.stFrameInfo.fExposureTime;
+            const double exposure_us =
+                std::isfinite(frame_us) && frame_us > 0.0 ? frame_us : exposure_time_;
+            const auto timestamp = hik_image_time(host_ms, exposure_us, wall, before, after);
             if (!timestamp) {
                 if (!warned_bad_stamp) {
                     std::cerr << "海康主机时间戳或曝光配置无效，跳过该帧。nHostTimeStamp="
-                              << host_ms << ", exposure_us=" << exposure_time_ << std::endl;
+                              << host_ms << ", exposure_us=" << exposure_us << std::endl;
                     warned_bad_stamp = true;
                 }
                 MV_CC_FreeImageBuffer(camera_handle_, &raw);
