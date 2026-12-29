@@ -65,6 +65,9 @@ header .info span{color:#6c7086}header .info strong{color:#cdd6f4}
 #guide .bad{color:#f38ba8}
 #guide .steps{font-size:12px;color:#a6adc8;margin-bottom:4px}
 #guide b{color:#cdd6f4}
+#serial-feedback{padding:6px 12px;font-size:12px;line-height:1.6;
+                 white-space:pre-line;font-variant-numeric:tabular-nums}
+#serial-feedback.warning{color:#f38ba8;background:#352635}
 #action-bar button[hidden]{display:none}
 #video-area{flex:1;display:flex;flex-direction:column;align-items:center;
             justify-content:center;position:relative;background:#11111b;min-height:300px}
@@ -172,7 +175,7 @@ header .info span{color:#6c7086}header .info strong{color:#cdd6f4}
     <img id="stream-img" src="" alt="video" style="display:none">
     <div class="stream-overlay" id="stream-hud" style="display:none"></div>
   </div>
-  <div id="serial-feedback" hidden style="padding:6px 12px;font-size:12px;line-height:1.6"></div>
+  <div id="serial-feedback" hidden></div>
   <div id="action-bar">
     <button id="act-collect" onclick="sendAction('collect')" disabled>采集</button>
     <button id="act-auto" onclick="sendAction('toggle_auto_collect')" disabled>自动采集</button>
@@ -365,7 +368,10 @@ function updateGuide() {
   const deg = n => Number(n).toFixed(3) + '°';
   const metric = (ok, label) => '<span class="'+(ok ? 'good' : 'attention')+'">'+label+'</span>';
   let html = '';
-  if (!timed) {
+  if (same && session.feedback?.unit_mismatch) {
+    html = '<strong class="bad">MCU 计数速率与所选单位不符，已暂停采集和计算</strong>'+
+      '<p>请停止任务，核对电控与高级配置中的时间戳单位，保存后重新采集。工作台会保留原单位。</p>';
+  } else if (!timed) {
     const tips = {
       intrinsic_calibration:'核对板型、点数和间距。让板覆盖画面中心、边缘与四角，改变远近和倾角。采集后点击「开始计算」，检查误差再确认写回。',
       intrinsic_validation:'将标定板移到画面各处，观察检测点与投影是否重合。边缘偏差明显时补采边缘图像，检查完点击「停止任务」。',
@@ -389,6 +395,8 @@ function updateGuide() {
         html += '<p class="attention">点击下方「开始独立验证」，换一种摆动节奏再采一段。验证时固定使用这个候选值。</p>';
       } else if (review) {
         html += '<p class="good">确认后仅更新当前标定配置的 Serial.timeshift_cam_imu（秒）。放弃写回会保留原值。</p>';
+        html += '<p>ROS 的 timestamp_offset 需取相反数（秒），本次对应 '+
+          (-t.shift_ms/1000).toFixed(6)+' s。请在主工程中核对。</p>';
       } else if (candidate) {
         html += '<p class="attention">未写入。误差需比原配置降低超过 5%，且不高于零偏移。检查板是否固定、画面是否清晰，重新验证或重新标定。</p>';
       } else if (t.current_ms === t.shift_ms) {
@@ -416,8 +424,10 @@ function updateGuide() {
         '<p>② 点左侧「开始任务」，只摆动云台，连续往复 6～10 秒。全程自动采集，无需停稳按键。</p>'+
         '<p>③ '+(validation?'换一种节奏，采够后点「对比补偿效果」。单独验证只比较已有偏移与零偏移。':
           '采够后点「计算时间偏移」，再点「开始独立验证」。验证改善后由你确认写回。')+'</p>';
+      if (loadedConfig?.device === 'HIK')
+        html += '<p class="attention">请确认曝光与实车运行时一致。修改曝光后保存并重启工作台，待新设置生效再采集。</p>';
       if (loadedConfig?.device === 'HIK' && loadedConfig.HIK?.exposure_time > 5000)
-        html += '<p class="attention">当前海康曝光较长。若摆动时拖影，先补光，再在右侧高级配置试用 1000～2000 µs 曝光，保存后重启工作台。</p>';
+        html += '<p class="attention">当前海康曝光较长。若摆动时拖影，请先补光并核对实车曝光。</p>';
       if (loadedConfig?.Serial && !loadedConfig.Serial.use_mcu_timestamp)
         html += '<p class="attention">当前按串口接收时间对齐。若电控提供采样时间，请在高级配置启用 MCU 采样时间。</p>';
     }
@@ -655,15 +665,28 @@ function updateUI() {
   if (!panel.hidden) {
     serEl.title = '';
     const f = session.feedback;
+    const warning = f?.unit_mismatch || (f?.use_mcu_timestamp && f.stale);
+    panel.classList.toggle('warning', !!warning);
     const label = 'Infantry-CWR · 32 B · ';
     if (!f) {
       panel.textContent = label + '等待合法反馈帧';
     } else {
       const deg = x => (x * 180 / Math.PI).toFixed(2) + '°';
       const age = (f.age & 128) ? (f.age & 127) + ' ms' : '未提供';
-      const tickUnit = f.timestamp_unit === 'us' ? 'µs' : f.timestamp_unit === 'ms' ? 'ms' : '（原始计数）';
-      panel.textContent = label + '最近一帧 MCU ' + f.tick + ' ' + tickUnit + ' · ' +
-        (f.valid ? '姿态有效 · 组包年龄 ' + age : '姿态无效或超龄，已跳过') +
+      const unit = value => value === 'us' ? 'µs' : value === 'ms' ? 'ms' : '待确认';
+      const source = f.use_mcu_timestamp === false ? '按主机接收时间对齐' : '配置 '+unit(f.timestamp_unit);
+      const rate = f.stale ? '超过 500 ms 无新姿态' : !f.ticks_per_second ? '等待连续姿态测速' :
+        '实测 '+Math.round(f.ticks_per_second).toLocaleString('zh-CN')+' 计数/秒 · 推测 '+unit(f.detected_unit)+
+        ' · 姿态更新 '+f.pose_hz.toFixed(1)+' Hz';
+      if (warning) {
+        serEl.textContent = f.unit_mismatch ? '单位不匹配' : '计数未更新';
+        serEl.style.color = '#f38ba8';
+      }
+      const rawUnit = f.use_mcu_timestamp === false || f.unit_mismatch ? '（原始计数）' : unit(f.timestamp_unit);
+      panel.textContent = label + source + ' · ' + rate +
+        ' · 重复 '+(f.duplicates ?? 0)+' 帧 · 乱序 '+(f.out_of_order ?? 0)+' 帧\n'+
+        '最近一帧 MCU ' + f.tick + ' ' + rawUnit + ' · ' +
+        (f.valid ? '组包年龄 ' + age : '姿态无效或超龄，已跳过') +
         ' · Yaw / Pitch / Roll ' + [f.yaw, f.pitch, f.roll].map(deg).join(' / ') +
         ' · Yaw / Pitch 角速度 ' + f.yaw_rate.toFixed(2) + ' / ' +
         f.pitch_rate.toFixed(2) + ' rad/s';

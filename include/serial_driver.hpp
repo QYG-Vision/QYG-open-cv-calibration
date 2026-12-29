@@ -11,7 +11,51 @@
 #include <fmt/core.h>
 #include <memory>
 #include <thread>
+#include <vector>
 #include <yaml-cpp/yaml.h>
+
+namespace qd {
+
+/// @brief 用未换算的有效姿态计数估算固件单位，测量不依赖任务选择的单位。
+class McuRateMonitor {
+public:
+    struct Reading {
+        double ticks_per_second = 0;
+        double pose_hz = 0;
+        std::optional<McuTimestampUnit> detected;
+        uint64_t duplicates = 0;
+        uint64_t out_of_order = 0;
+        bool stale = false;
+        bool mismatch = false;
+    };
+
+    /// @brief 每次收包以本批最后的有效计数结束测量，避免逐帧处理积压包时失真。
+    /// @param rx 本次读取完成的单调时间。
+    /// @param batch 本批已通过协议和年龄校验、尚未做时间映射的快照。
+    /// @param configured 任务选用的计数单位，按主机收包时间对齐时为空。
+    /// @return 本任务首次确认单位不匹配时返回 true。
+    bool observe(PoseTimeline::Time rx, const std::vector<PoseTimeline::McuPose>& batch,
+                 std::optional<McuTimestampUnit> configured);
+
+    /// @brief 读取本任务的计数统计，长时间未更新的速率标记为失效。
+    /// @param now 当前单调时间。
+    /// @return 最新测量及自任务启动起的累计异常帧数。
+    Reading reading(PoseTimeline::Time now) const;
+
+    /// @brief 返回本任务是否已连续两窗检测到错误单位。
+    bool mismatch() const { return stats_.mismatch; }
+
+private:
+    static constexpr auto TIMEOUT = std::chrono::milliseconds(500);
+    Reading stats_;
+    PoseTimeline::Time start_{}, last_advance_{};
+    std::optional<uint32_t> last_tick_;
+    uint32_t start_tick_ = 0, changes_ = 0, backward_tick_ = 0;
+    unsigned backwards_ = 0;
+    bool mismatch_pending_ = false;
+};
+
+} // namespace qd
 
 /**
  * @brief 串口 IMU 数据读取与插值
@@ -42,13 +86,24 @@ public:
     /// @brief 返回启动串口时确定的采样计数单位。
     qd::McuTimestampUnit timestamp_unit() const { return timeline_.unit(); }
 
+    /// @brief 返回当前任务是否使用 MCU 计数对齐。
+    bool uses_mcu_timestamp() const { return use_mcu_; }
+
     /**
      * @brief 在串口锁内复制最近一帧诊断数据。
+     * @param[out] rates 非空时同时复制与本帧对应的计数统计。
      * @return 最近通过协议校验的反馈，尚未收帧时为空。
      */
-    std::optional<qd::qdproto::GimbalFeedbackRadians> latest_feedback() {
+    std::optional<qd::qdproto::GimbalFeedbackRadians> latest_feedback(
+        qd::McuRateMonitor::Reading* rates = nullptr) {
         std::lock_guard<std::mutex> lock(mutex_);
+        if (rates) *rates = rate_monitor_.reading(std::chrono::steady_clock::now());
         return feedback_;
+    }
+    /// @brief 检查本任务是否已确认 MCU 计数与配置单位不匹配。
+    bool unit_mismatch() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return rate_monitor_.mismatch();
     }
     /**
      * @brief 欧拉角转四元数（弧度制，与主工程 TF 同号）
@@ -61,6 +116,7 @@ public:
 
 private:
     qd::PoseTimeline timeline_;
+    qd::McuRateMonitor rate_monitor_;
     std::optional<qd::qdproto::GimbalFeedbackRadians> feedback_;
     std::mutex mutex_;
     std::condition_variable ready_;

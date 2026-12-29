@@ -88,6 +88,8 @@ struct TaskSnapshot {
     std::string serial_error_message;
     std::optional<qd::qdproto::GimbalFeedbackRadians> feedback;
     McuTimestampUnit feedback_unit = McuTimestampUnit::Microseconds;
+    bool use_mcu_timestamp = false;
+    McuRateMonitor::Reading rates;
 
     // 时间偏移标定和独立验证共用的实时数据。
     calibrate::MotionProgress motion;
@@ -190,6 +192,7 @@ private:
     std::unique_ptr<Serial_driver>        serial_;
     std::unique_ptr<calibrate::TimeShiftCalibrator> timing_;
     calibrate::MotionProgress motion_;
+    std::chrono::steady_clock::time_point next_motion_update_ {};
     std::optional<calibrate::TimeShiftResult> timing_result_;
     std::optional<double> candidate_ms_;
     std::string timing_config_;

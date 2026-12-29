@@ -114,9 +114,19 @@ std::string TaskSnapshot::to_json() const {
     js << "],";
     if (feedback) {
         const auto& fb = *feedback;
+        const auto unit_name = [](McuTimestampUnit unit) {
+            return unit == McuTimestampUnit::Microseconds ? "us" : "ms";
+        };
         js << "\"feedback\":{\"tick\":" << fb.mcu_timestamp
-           << ",\"timestamp_unit\":\""
-           << (feedback_unit == McuTimestampUnit::Microseconds ? "us" : "ms") << "\""
+           << ",\"timestamp_unit\":\"" << unit_name(feedback_unit) << "\""
+           << ",\"use_mcu_timestamp\":" << (use_mcu_timestamp ? "true" : "false")
+           << ",\"detected_unit\":\"" << (rates.detected ? unit_name(*rates.detected) : "") << "\""
+           << ",\"ticks_per_second\":" << rates.ticks_per_second
+           << ",\"pose_hz\":" << rates.pose_hz
+           << ",\"duplicates\":" << rates.duplicates
+           << ",\"out_of_order\":" << rates.out_of_order
+           << ",\"stale\":" << (rates.stale ? "true" : "false")
+           << ",\"unit_mismatch\":" << (rates.mismatch ? "true" : "false")
            << ",\"age\":" << static_cast<unsigned>(fb.yaw_age)
            << ",\"valid\":" << (fb.pose_valid() ? "true" : "false")
            << ",\"roll\":" << fb.roll_radians << ",\"pitch\":" << fb.pitch_radians
@@ -306,6 +316,7 @@ std::string TaskController::start_task(TaskType type) {
     if (type != TaskType::timeshift_validation) candidate_ms_.reset();
     timing_.reset();
     motion_ = {};
+    next_motion_update_ = {};
     timing_result_.reset();
     phase_.clear();
     close_serial();
@@ -428,6 +439,8 @@ std::string TaskController::handle_action(TaskAction action) {
 
         case TaskAction::compute:
             if (state_ != TaskState::running) return "当前状态不允许计算";
+            if (serial_ && serial_->unit_mismatch())
+                return "MCU 时间戳单位不匹配，请停止任务并核对配置后重采";
             if (timing_) {
                 compute_timeshift();
                 return "OK";
@@ -526,6 +539,7 @@ std::string TaskController::handle_action(TaskAction action) {
             if (timing_ && state_ == TaskState::running) {
                 timing_->reset();
                 motion_ = {};
+                next_motion_update_ = {};
                 error_message_.clear();
                 return "动态样本已清空";
             }
@@ -556,9 +570,15 @@ void TaskController::process_frame(
         case TaskType::timeshift_calibration:
         case TaskType::timeshift_validation:
             if (serial_ && timing_ && state_ == TaskState::running) {
+                if (serial_->unit_mismatch()) break;
                 try {
                     timing_->observe(img, timestamp);
-                    motion_ = timing_->progress(serial_->pose_history());
+                    // 每帧记录图像，只在刷新进度时复制姿态历史，计算前另取完整快照。
+                    const auto now = std::chrono::steady_clock::now();
+                    if (now >= next_motion_update_) {
+                        motion_ = timing_->progress(serial_->pose_history());
+                        next_motion_update_ = now + std::chrono::milliseconds(100);
+                    }
                 } catch (const std::exception& e) {
                     error_message_ = e.what();
                     close_serial();
@@ -707,8 +727,9 @@ TaskSnapshot TaskController::build_snapshot() const {
     snap.serial_enabled = (serial_ != nullptr);
     snap.serial_status = serial_status_;
     if (serial_) {
-        snap.feedback = serial_->latest_feedback();
+        snap.feedback = serial_->latest_feedback(&snap.rates);
         snap.feedback_unit = serial_->timestamp_unit();
+        snap.use_mcu_timestamp = serial_->uses_mcu_timestamp();
     }
     snap.serial_error_message = serial_error_message_;
     snap.has_new_intrinsics = has_new_intrinsics_;
@@ -733,7 +754,9 @@ TaskSnapshot TaskController::build_snapshot() const {
             snap.allowed_actions = {"start"};
             break;
         case TaskState::running:
-            if (timing_) {
+            if (snap.rates.mismatch) {
+                snap.allowed_actions = {"stop"};
+            } else if (timing_) {
                 snap.allowed_actions = {"stop", "reset"};
                 if (motion_.hint().empty()) snap.allowed_actions.push_back("compute");
             } else if (task_type_ == TaskType::intrinsic_calibration) {

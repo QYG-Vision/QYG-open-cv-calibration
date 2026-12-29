@@ -154,7 +154,7 @@ TimeShiftResult TimeShiftCalibrator::evaluate(
     const auto frames = matched(poses);
     // 每个偏移下固定板中心在世界系中的方向应保持不变，统计相对平均方向的角误差。
     const auto score = [&](double ms) {
-        const auto shift = std::chrono::duration_cast<Time::duration>(
+        const auto shift = std::chrono::round<Time::duration>(
             std::chrono::duration<double, std::milli>(ms));
         std::vector<Eigen::Vector3d> rays;
         rays.reserve(frames.size());
@@ -187,12 +187,22 @@ TimeShiftResult TimeShiftCalibrator::evaluate(
     }
 
     result.compensated_deg = result.zero_deg;
-    for (int ms = -SEARCH_LIMIT.count(); ms <= SEARCH_LIMIT.count(); ++ms) {
+    // 先按整毫秒定位，再在相邻两个整毫秒内细搜。用整数步数避免浮点累加误差。
+    const auto consider = [&](int tenths) {
+        const double ms = tenths / 10.0;
         const double error = score(ms);
         if (error < result.compensated_deg) {
             result.shift_ms = ms;
             result.compensated_deg = error;
         }
+    };
+    constexpr int LIMIT = SEARCH_LIMIT.count() * 10;
+    for (int step = -LIMIT; step <= LIMIT; step += 10)
+        consider(step);
+    const int center = static_cast<int>(std::lround(result.shift_ms * 10));
+    for (int step = std::max(-LIMIT, center - 9); step <= std::min(LIMIT, center + 9); ++step) {
+        if (step != center)
+            consider(step);
     }
     if (std::abs(result.shift_ms) >= SEARCH_LIMIT.count())
         throw std::runtime_error("最优值落在搜索边界，请检查时间戳、曝光和姿态方向后重新采集");
