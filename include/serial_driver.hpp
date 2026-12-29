@@ -39,6 +39,9 @@ public:
     /// @return 同一时间基准下的姿态快照，供动态标定在锁外重复查询。
     qd::PoseTimeline pose_history();
 
+    /// @brief 返回启动串口时确定的采样计数单位。
+    qd::McuTimestampUnit timestamp_unit() const { return timeline_.unit(); }
+
     /**
      * @brief 在串口锁内复制最近一帧诊断数据。
      * @return 最近通过协议校验的反馈，尚未收帧时为空。
@@ -63,7 +66,7 @@ private:
     std::condition_variable ready_;
     bool use_mcu_{};
     std::chrono::steady_clock::duration shift_{};
-    uint8_t tmp_buffer_[sizeof(qd::qdproto::QdReceiveFrame)];
+    uint8_t tmp_buffer_[256];
 
     std::unique_ptr<UartTransporter> uart_transporter;
     qd::qdproto::QdStreamParser qd_parser_;

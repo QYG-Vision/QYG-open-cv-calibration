@@ -1,8 +1,11 @@
 #pragma once
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <stdexcept>
+#include <string>
 #include <vector>
 
 /**
@@ -13,6 +16,33 @@
  * 同时检查模式范围和所有浮点字段的有限性。
  * 角度为 IEEE 754 float32 弧度，pitch 向下为正，直接用于 odom -> gimbal_link 姿态。
  */
+
+namespace qd {
+
+/// @brief 反馈帧中原始 uint32 采样计数的单位，年龄与标定偏移不受影响。
+enum class McuTimestampUnit { Microseconds, Milliseconds };
+
+/// @brief 校验配置中的 MCU 时间戳单位。
+/// @param value 配置值 us 或 ms。
+/// @return 对应的计数单位。未知值抛出 std::invalid_argument。
+inline McuTimestampUnit parse_mcu_timestamp_unit(const std::string& value) {
+    if (value == "us")
+        return McuTimestampUnit::Microseconds;
+    if (value == "ms")
+        return McuTimestampUnit::Milliseconds;
+    throw std::invalid_argument("Serial.mcu_timestamp_unit 必须为 us 或 ms");
+}
+
+/// @brief 将原始计数差转换为实际时长。
+/// @param ticks 在原始 uint32 上做模减法后的差值。
+/// @param unit 固件使用的计数单位。
+/// @return 64 位微秒间隔。
+inline std::chrono::microseconds mcu_duration(uint32_t ticks, McuTimestampUnit unit) {
+    using namespace std::chrono;
+    return unit == McuTimestampUnit::Microseconds ? microseconds(ticks) : milliseconds(ticks);
+}
+
+} // namespace qd
 
 namespace qd::qdproto {
 
@@ -25,7 +55,7 @@ struct QdReceiveFrame {
     uint8_t pitch_raw[4]{};            // float32，rad，向下为正，大端
     uint8_t yaw_raw[4]{};              // float32，rad，向左为正，大端
     uint8_t bullet_speed_raw[4]{};     // float32，m/s，大端
-    uint8_t mcu_timestamp_raw[4]{};    // uint32，ms，大端
+    uint8_t mcu_timestamp_raw[4]{};    // 大端 uint32，微秒计数，旧固件可选毫秒
     uint8_t yaw_velocity_raw[4]{};     // 实际偏航角速度，rad/s
     uint8_t pitch_velocity_raw[4]{};   // 实际俯仰角速度，rad/s
     uint8_t yaw_age{0};               // 高位标记年龄编码，0xFF 表示姿态无效
@@ -45,7 +75,7 @@ static_assert(offsetof(QdReceiveFrame, pitch_velocity_raw) == 26);
 static_assert(offsetof(QdReceiveFrame, yaw_age) == 30);
 static_assert(offsetof(QdReceiveFrame, tail_byte) == 31, "Invalid tail_byte offset");
 
-/** @brief 与主工程 TF 同号的云台反馈；角度为 rad，弹速为 m/s，时间戳为 ms。 */
+/** @brief 与主工程 TF 同号的云台反馈，角度为 rad，弹速为 m/s，时间戳保留原始计数。 */
 struct GimbalFeedbackRadians {
     float roll_radians{0.0F};
     float pitch_radians{0.0F};

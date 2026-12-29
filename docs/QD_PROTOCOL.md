@@ -14,7 +14,7 @@
 | 7–10 | `pitch` | float32，实际俯仰角，rad，向下为正 |
 | 11–14 | `yaw` | float32，实际偏航角，rad，向左为正 |
 | 15–18 | `bullet_speed` | float32，电控提供的实际弹速，m/s |
-| 19–22 | `mcu_timestamp` | uint32，姿态快照源时刻，MCU 毫秒计数 |
+| 19–22 | `mcu_timestamp` | uint32，姿态快照源时刻，微秒计数，旧固件可选毫秒 |
 | 23–26 | `yaw_actual_vel_rad_s` | float32，实际 yaw 姿态角速度，rad/s |
 | 27–30 | `pitch_actual_vel_rad_s` | float32，实际 pitch 姿态角速度，rad/s，向下为正 |
 | 31 | `yaw_age` | uint8，组包时姿态快照年龄扩展 |
@@ -25,7 +25,7 @@
 ## 姿态与时间
 
 - yaw_age 为 0 表示未提供年龄。0x80 至 0xFE 的低 7 位表示组包时的快照年龄（0 至 126 ms）。0x01 至 0x7F 为保留编码，整帧拒收。0xFF 仅更新最近一帧诊断，不写入姿态历史。工作台显示最近反馈，检查连续性时应观察 MCU 计数是否递增。
-- 默认启用 Serial.use_mcu_timestamp。采样计数允许 0 和 uint32 自然回绕，重复快照不刷新姿态。按轮腿 TimeSynchronizer.sync 以系统秒映射 MCU 时间，再经同时读取的时钟对转换到单调时钟。主工程同级源码存在时直接引用，独立部署使用 include/leg_time_synchronizer.hpp 快照。已接受样本不重算历史时间。拒绝非递增时间，超过 200 ms 清空异常段，不将回退的接收时间用于标定。无需再扣除 yaw_age。关闭时按接收时间对齐。
+- 启用 `Serial.use_mcu_timestamp` 时，`Serial.mcu_timestamp_unit` 选 `us`（微秒）或 `ms`（毫秒），旧配置缺项按毫秒读取。先按原始 uint32 相减，微秒计数每 4294.967296 秒回绕，0 有效。同批按采样间隔回推，映射到主机单调时钟，已入队的姿态时间保持不变。重复或非递增时间不入队，同步偏差超过 200 ms 时清空异常段。无需再扣除 yaw_age。关闭时按接收时间对齐。
 - 姿态直接用 roll、pitch、yaw 弧度构造四元数。角速度仅用于诊断。海康图像与主工程共用 SDK 主机戳 nHostTimeStamp 减半曝光的计算方式，再将曝光中点映射到单调时钟，按图像时间加 Serial.timeshift_cam_imu（秒）查询插值姿态。缺样时跳过。
 - 轮腿实机使用 7×7 对称圆点板，相邻圆心距 25 mm。更换相机或采集配置后重新测量并独立验证时间偏移。
 

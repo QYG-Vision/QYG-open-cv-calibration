@@ -60,12 +60,13 @@ TEST(QygProtocol, parseReceiveFrameChecksHeaderAndCrc) {
     EXPECT_FLOAT_EQ(parsed->chassis_vx, 1.25F);
     EXPECT_FLOAT_EQ(parsed->chassis_vy, -2.5F);
     EXPECT_FLOAT_EQ(parsed->chassis_wz, 0.75F);
-    EXPECT_EQ(parsed->sentry_state, 0xD234U);
+    // 紧凑帧内的多字节整数可能未对齐，先取值，避免断言直接绑定引用。
+    EXPECT_EQ(static_cast<uint16_t>(parsed->sentry_state), 0xD234U);
     EXPECT_FLOAT_EQ(parsed->yaw, 12.5F);
     EXPECT_FLOAT_EQ(parsed->pitch, -3.25F);
     EXPECT_FLOAT_EQ(parsed->roll, 1.5F);
     EXPECT_FLOAT_EQ(parsed->bullet_speed, 23.5F);
-    EXPECT_EQ(parsed->mcu_timestamp, 123456U);
+    EXPECT_EQ(static_cast<uint32_t>(parsed->mcu_timestamp), 123456U);
 
     // 破坏一个字节后 CRC 必须拒绝该帧。
     bytes[10] ^= 0x01U;
@@ -98,7 +99,7 @@ TEST(QygProtocol, sentryStatePreservesAllRawBits) {
         const auto parsed =
             qyg::parse_receive_frame(reinterpret_cast<const uint8_t*>(&frame), sizeof(frame));
         ASSERT_TRUE(parsed.has_value());
-        EXPECT_EQ(parsed->sentry_state, state);
+        EXPECT_EQ(static_cast<uint16_t>(parsed->sentry_state), state);
     }
 }
 

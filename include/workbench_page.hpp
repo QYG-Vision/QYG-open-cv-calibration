@@ -93,6 +93,11 @@ header .info span{color:#6c7086}header .info strong{color:#cdd6f4}
 #right input,#right select{width:calc(100% - 32px);margin:0 16px 6px;padding:6px 8px;
     background:#313244;color:#cdd6f4;border:1px solid #45475a;border-radius:4px;font-size:12px}
 #right input:focus,#right select:focus{outline:none;border-color:#89b4fa}
+#right .mcu-toggle{display:flex;align-items:center;gap:6px;margin-bottom:6px;cursor:pointer}
+#right #cfg-mcu{width:auto;margin:0;accent-color:#89b4fa}
+#right #cfg-mcu-unit:disabled{opacity:.55}
+#cfg-mcu-note{margin:0 16px 8px;color:#a6adc8;font-size:11px;line-height:1.5}
+#cfg-mcu-note.invalid{color:#f38ba8}
 #right .cfg-save{margin:8px 16px;padding:8px;background:#a6e3a1;color:#1e1e2e;border:none;
     border-radius:6px;font-weight:600;cursor:pointer;width:calc(100% - 32px)}
 #right .cfg-save:disabled{opacity:.4}
@@ -205,7 +210,13 @@ header .info span{color:#6c7086}header .info strong{color:#cdd6f4}
     <summary style="font-size:12px;color:#89b4fa;cursor:pointer">高级配置</summary>
     <p>轮腿反馈 · 32 字节 · 0xFE → 0x0D · 单 yaw</p>
     <label>串口设备</label><input id="cfg-serial-port" onchange="cfgChanged()">
-    <label>使用 MCU 采样时间</label><input id="cfg-mcu" type="checkbox" onchange="cfgChanged()">
+    <label class="mcu-toggle"><input id="cfg-mcu" type="checkbox" onchange="cfgChanged()">使用 MCU 采样时间</label>
+    <label for="cfg-mcu-unit">MCU 时间戳单位</label>
+    <select id="cfg-mcu-unit" aria-describedby="cfg-mcu-note" onchange="cfgChanged()" disabled>
+      <option value="us">微秒（µs）</option>
+      <option value="ms">毫秒（ms）</option>
+    </select>
+    <p id="cfg-mcu-note"></p>
     <label>相机到 IMU 偏移 (秒)</label><input id="cfg-shift" type="number" step="any" min="-5" max="5" onchange="cfgChanged()">
     <label>串口波特率</label><input id="cfg-serial-baud" type="number" onchange="cfgChanged()">
     <label>HIK 曝光 (us)</label><input id="cfg-hik-exp" type="number" onchange="cfgChanged()">
@@ -458,6 +469,10 @@ function populateConfig(cfg) {
   if (cfg.Serial) {
     document.getElementById('cfg-serial-port').value = cfg.Serial.port_name || '/dev/ttyACM0';
     document.getElementById('cfg-mcu').checked = !!cfg.Serial.use_mcu_timestamp;
+    const unit = document.getElementById('cfg-mcu-unit');
+    unit.value = cfg.Serial.mcu_timestamp_unit === undefined ? 'ms' : cfg.Serial.mcu_timestamp_unit;
+    if (!unit.value) unit.closest('details').open = true;
+    updateMcuUnit();
     document.getElementById('cfg-shift').value = cfg.Serial.timeshift_cam_imu || 0;
     document.getElementById('cfg-serial-baud').value = cfg.Serial.baud_rate || 921600;
   }
@@ -481,9 +496,26 @@ function setVal(id, val) {
   if (el) el.value = (val != null) ? val : '';
 }
 
-function cfgChanged() { configDirty = true; document.getElementById('cfg-save-btn').disabled = false; }
+function updateMcuUnit() {
+  const mcu = document.getElementById('cfg-mcu');
+  const unit = document.getElementById('cfg-mcu-unit');
+  const note = document.getElementById('cfg-mcu-note');
+  unit.disabled = mcu.disabled || (!mcu.checked && !!unit.value);
+  note.classList.toggle('invalid', !unit.value);
+  note.textContent = !unit.value ? '配置中的单位无效，请重新选择并保存。' :
+    mcu.checked ? '请与电控保持一致。保存后，下次启动任务时生效。' :
+    '使用串口接收时间，保留上次选择的单位。';
+}
+
+function cfgChanged() {
+  configDirty = true;
+  updateMcuUnit();
+  document.getElementById('cfg-save-btn').disabled = false;
+}
 
 async function saveConfig() {
+  const unit = document.getElementById('cfg-mcu-unit').value;
+  if (!unit) { toast('请选择 MCU 时间戳单位'); return; }
   const cfg = {
     device: document.getElementById('cfg-device').value,
     pattern: document.getElementById('cfg-pattern').value,
@@ -495,6 +527,7 @@ async function saveConfig() {
     Serial: {
       port_name: document.getElementById('cfg-serial-port').value,
       use_mcu_timestamp: document.getElementById('cfg-mcu').checked,
+      mcu_timestamp_unit: unit,
       timeshift_cam_imu: Number(document.getElementById('cfg-shift').value),
       baud_rate: parseInt(document.getElementById('cfg-serial-baud').value)||921600
     },
@@ -525,7 +558,7 @@ async function saveConfig() {
 
 async function startTask() {
   if (!currentTask) { toast('请先选择任务'); return; }
-  if (configDirty && currentTask.startsWith('timeshift_')) {
+  if (configDirty && /^(handeye|timeshift)_/.test(currentTask)) {
     toast('请先保存右侧配置再开始'); return;
   }
   try {
@@ -590,6 +623,7 @@ function updateUI() {
     ['running','computing','review_pending'].includes(session.state);
   if (timingActive) currentTask = session.task_type;
   document.querySelectorAll('#right input,#right select').forEach(el => el.disabled = !!timingActive);
+  updateMcuUnit();
   document.getElementById('cfg-save-btn').disabled = !!timingActive || !configDirty;
   if (reviewingOffset && session.state === 'succeeded' && !configDirty) fetchConfig();
   reviewingOffset = timingActive && session.state === 'review_pending';
@@ -626,8 +660,9 @@ function updateUI() {
       panel.textContent = label + '等待合法反馈帧';
     } else {
       const deg = x => (x * 180 / Math.PI).toFixed(2) + '°';
-      const age = f.age === 0 ? '未提供' : (f.age & 127) + ' ms';
-      panel.textContent = label + '最近一帧 MCU ' + f.tick + ' ms · ' +
+      const age = (f.age & 128) ? (f.age & 127) + ' ms' : '未提供';
+      const tickUnit = f.timestamp_unit === 'us' ? 'µs' : f.timestamp_unit === 'ms' ? 'ms' : '（原始计数）';
+      panel.textContent = label + '最近一帧 MCU ' + f.tick + ' ' + tickUnit + ' · ' +
         (f.valid ? '姿态有效 · 组包年龄 ' + age : '姿态无效或超龄，已跳过') +
         ' · Yaw / Pitch / Roll ' + [f.yaw, f.pitch, f.roll].map(deg).join(' / ') +
         ' · Yaw / Pitch 角速度 ' + f.yaw_rate.toFixed(2) + ' / ' +

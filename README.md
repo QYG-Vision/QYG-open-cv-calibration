@@ -10,7 +10,7 @@
 
 - DFvision HC7-240-12.5 使用 7×7 对称圆，圆心距 25 mm，圆直径 12.5 mm。同一行首尾圆心跨 6 个间距，应为 150 mm。采集时让 49 个圆完整入镜。测试目录中的棋盘格参数仅匹配随附测试图片。
 - 手眼和时间偏移任务使用 **/dev/ttyACM0，921600，32 字节轮腿反馈**。先退出占用相机或串口的 ROS 节点。仅做内参标定时无需电控。
-- 若串口已打开却没有姿态，检查电控是否连续输出 [轮腿反馈帧](docs/QD_PROTOCOL.md)，并确认 MCU 毫秒时间随采样递增。
+- 在「高级配置 → MCU 时间戳单位」选择与[轮腿反馈帧](docs/QD_PROTOCOL.md)一致的单位，保存后重新启动串口任务。相隔 5 ms 的两份快照，微秒计数相差 5000，毫秒计数相差 5。旧配置缺少单位字段时按毫秒读取。
 
 ## 核心能力与典型流程
 
@@ -250,7 +250,8 @@ distort_coeffs: [...]     # 畸变系数
 Serial:                   # 手眼与时间偏移标定、验证共用
   port_name: /dev/ttyACM0
   baud_rate: 921600
-  use_mcu_timestamp: true  # 姿态采样时刻，ms
+  use_mcu_timestamp: true  # 关闭时使用主机接收时间
+  mcu_timestamp_unit: us   # us 微秒，ms 毫秒
   timeshift_cam_imu: 0.0   # 秒，查询时刻 = 图像时刻 + 偏移
 
 camera_calib_save_path: ./camera_calib_images

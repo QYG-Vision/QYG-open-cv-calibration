@@ -115,6 +115,8 @@ std::string TaskSnapshot::to_json() const {
     if (feedback) {
         const auto& fb = *feedback;
         js << "\"feedback\":{\"tick\":" << fb.mcu_timestamp
+           << ",\"timestamp_unit\":\""
+           << (feedback_unit == McuTimestampUnit::Microseconds ? "us" : "ms") << "\""
            << ",\"age\":" << static_cast<unsigned>(fb.yaw_age)
            << ",\"valid\":" << (fb.pose_valid() ? "true" : "false")
            << ",\"roll\":" << fb.roll_radians << ",\"pitch\":" << fb.pitch_radians
@@ -704,7 +706,10 @@ TaskSnapshot TaskController::build_snapshot() const {
     snap.serial_required = is_handeye_task(task_type_) || is_timing_task(task_type_);
     snap.serial_enabled = (serial_ != nullptr);
     snap.serial_status = serial_status_;
-    if (serial_) snap.feedback = serial_->latest_feedback();
+    if (serial_) {
+        snap.feedback = serial_->latest_feedback();
+        snap.feedback_unit = serial_->timestamp_unit();
+    }
     snap.serial_error_message = serial_error_message_;
     snap.has_new_intrinsics = has_new_intrinsics_;
     snap.new_camera_matrix_json = has_new_intrinsics_ ? matx33_to_json(new_camera_matrix_) : "[]";

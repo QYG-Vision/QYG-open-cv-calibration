@@ -7,6 +7,7 @@
 #include <iostream>
 #include <memory>
 #include <stdexcept>
+#include <vector>
 
 Serial_driver::Serial_driver(const std::string& config_path) {
     auto yaml = YAML::LoadFile(config_path);
@@ -15,6 +16,13 @@ Serial_driver::Serial_driver(const std::string& config_path) {
     auto baud_rate = yaml["Serial"]["baud_rate"].as<int>();
 
     use_mcu_ = yaml["Serial"]["use_mcu_timestamp"].as<bool>(false);
+    const auto unit = yaml["Serial"]["mcu_timestamp_unit"];
+    const auto unit_name = unit ? unit.as<std::string>() : "ms";
+    timeline_ = qd::PoseTimeline(qd::parse_mcu_timestamp_unit(unit_name));
+    if (use_mcu_ && !unit) {
+        fmt::print("旧配置缺少 Serial.mcu_timestamp_unit，按毫秒读取。微秒固件请设置 us。\n");
+    }
+    fmt::print("姿态时间来源：{}\n", use_mcu_ ? "MCU (" + unit_name + ")" : "主机接收时间");
     const double shift = yaml["Serial"]["timeshift_cam_imu"].as<double>(0.0);
     if (!std::isfinite(shift) || std::abs(shift) > 5)
         throw std::invalid_argument("Serial.timeshift_cam_imu must be within +/-5 seconds");
@@ -40,28 +48,38 @@ Serial_driver::Serial_driver(const std::string& config_path) {
         throw std::runtime_error("serial open failed: " + port_name);
     }
 
-    // 32 字节协议直接传输弧度；与主工程 setRPY(roll, pitch, yaw) 同号。
+    // 两车协议均直接传输弧度，与主工程 setRPY(roll, pitch, yaw) 同号。
     // pitch 向下为正，不能再沿用旧协议的取负和度转弧度逻辑。
     daemon_thread_ = std::thread([this]() {
+        std::vector<qd::PoseTimeline::McuPose> batch;
+        batch.reserve(sizeof(tmp_buffer_) / sizeof(qd::qdproto::QdReceiveFrame) + 1);
         while (running_) {
-            const int n = uart_transporter->read(tmp_buffer_, sizeof(tmp_buffer_));
-            if (n <= 0) continue;
+            const auto capacity =
+                use_mcu_ ? sizeof(tmp_buffer_) : sizeof(qd::qdproto::QdReceiveFrame);
+            const int n = uart_transporter->read(tmp_buffer_, capacity);
+            if (n <= 0)
+                continue;
+            const auto before = std::chrono::steady_clock::now();
+            const auto wall = std::chrono::system_clock::now();
+            const auto rx = before + (std::chrono::steady_clock::now() - before) / 2;
+            batch.clear();
             qd_parser_.append(tmp_buffer_, static_cast<size_t>(n));
             {
                 std::lock_guard<std::mutex> lock(mutex_);
                 while (auto frame = qd_parser_.pop_frame()) {
                     const auto fb = qd::qdproto::decode_gimbal_feedback(*frame);
-                    const auto before = std::chrono::steady_clock::now();
-                    const auto wall = std::chrono::system_clock::now();
-                    const auto rx = before + (std::chrono::steady_clock::now() - before) / 2;
-                    const double pc_sec = std::chrono::duration<double>(wall.time_since_epoch()).count();
                     feedback_ = fb;
                     // MCU 时间已对应快照源时刻，年龄只用于诊断和有效性判断。
-                    if (!fb.pose_valid()) continue;
+                    if (!fb.pose_valid())
+                        continue;
                     const auto q = rpyToQuat(fb.roll_radians, fb.pitch_radians, fb.yaw_radians);
-                    timeline_.push(rx, use_mcu_ ? std::optional<uint32_t>(fb.mcu_timestamp)
-                                                : std::nullopt, q, pc_sec);
+                    if (use_mcu_)
+                        batch.push_back({ fb.mcu_timestamp, q });
+                    else
+                        timeline_.push(rx, std::nullopt, q);
                 }
+                if (!batch.empty())
+                    timeline_.push_batch(rx, wall, batch);
             }
             ready_.notify_all();
         }
