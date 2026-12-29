@@ -1,8 +1,11 @@
 #pragma once
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <stdexcept>
+#include <string>
 #include <vector>
 
 /**
@@ -13,6 +16,33 @@
  * 同时检查模式范围和所有浮点字段的有限性。
  * 角度为 IEEE 754 float32 弧度，pitch 向下为正，直接用于 odom -> gimbal_link 姿态。
  */
+
+namespace qd {
+
+/// @brief 反馈帧中原始 uint32 采样计数的单位，年龄与标定偏移不受影响。
+enum class McuTimestampUnit { Microseconds, Milliseconds };
+
+/// @brief 校验配置中的 MCU 时间戳单位。
+/// @param value 配置值 us 或 ms。
+/// @return 对应的计数单位。未知值抛出 std::invalid_argument。
+inline McuTimestampUnit parse_mcu_timestamp_unit(const std::string& value) {
+    if (value == "us")
+        return McuTimestampUnit::Microseconds;
+    if (value == "ms")
+        return McuTimestampUnit::Milliseconds;
+    throw std::invalid_argument("Serial.mcu_timestamp_unit 必须为 us 或 ms");
+}
+
+/// @brief 将原始计数差转换为实际时长。
+/// @param ticks 在原始 uint32 上做模减法后的差值。
+/// @param unit 固件使用的计数单位。
+/// @return 64 位微秒间隔。
+inline std::chrono::microseconds mcu_duration(uint32_t ticks, McuTimestampUnit unit) {
+    using namespace std::chrono;
+    return unit == McuTimestampUnit::Microseconds ? microseconds(ticks) : milliseconds(ticks);
+}
+
+} // namespace qd
 
 namespace qd::qdproto {
 
@@ -26,7 +56,7 @@ struct QdReceiveFrame {
     uint8_t yaw_large_raw[4]{};        // 大 yaw，rad
     uint8_t yaw_small_raw[4]{};        // float32，rad，向左为正，大端
     uint8_t bullet_speed_raw[4]{};     // float32，m/s，大端
-    uint8_t mcu_timestamp_raw[4]{};    // uint32，ms，大端
+    uint8_t mcu_timestamp_raw[4]{};    // 大端 uint32，微秒计数，旧固件可选毫秒
     uint8_t yaw_velocity_raw[4]{};     // 小 yaw 角速度，rad/s
     uint8_t pitch_velocity_raw[4]{};   // pitch 角速度，rad/s
     uint8_t pose_age_byte{};           // 0xFF 表示姿态无效
@@ -57,7 +87,7 @@ static_assert(offsetof(QdReceiveFrame, referee_flags) == 41);
 static_assert(offsetof(QdReceiveFrame, heat_age_raw) == 42);
 static_assert(offsetof(QdReceiveFrame, tail_byte) == 44);
 
-/** @brief 与主工程 TF 同号的云台反馈；角度为 rad，弹速为 m/s，时间戳为 ms。 */
+/** @brief 与主工程 TF 同号的云台反馈，角度为 rad，弹速为 m/s，时间戳保留原始计数。 */
 struct GimbalFeedbackRadians {
     float roll_radians{0.0F};
     float pitch_radians{0.0F};
@@ -65,6 +95,13 @@ struct GimbalFeedbackRadians {
     float bullet_speed{0.0F};
     uint32_t mcu_timestamp{0};
     uint8_t mode{0};
+    float yaw_actual_vel_rad_s{0.0F};
+    float pitch_actual_vel_rad_s{0.0F};
+    uint8_t yaw_age{0}; // 来自姿态年龄字节，低七位仍以毫秒计
+
+    /// @brief 判断快照是否可用于姿态插值。
+    /// @return 姿态无效或年龄超限时为 false。
+    bool pose_valid() const { return yaw_age != 0xFF; }
 };
 
 /**

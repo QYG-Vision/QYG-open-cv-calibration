@@ -33,6 +33,9 @@ GimbalFeedbackRadians decode_gimbal_feedback(const QdReceiveFrame& frame) {
         read_float(frame.bullet_speed_raw),
         read_u32(frame.mcu_timestamp_raw),
         frame.mode,
+        read_float(frame.yaw_velocity_raw),
+        read_float(frame.pitch_velocity_raw),
+        frame.pose_age_byte,
     };
 }
 
@@ -47,8 +50,8 @@ std::optional<QdReceiveFrame> parse_receive_frame(const uint8_t* data, size_t le
     if (!std::isfinite(feedback.roll_radians) || !std::isfinite(feedback.pitch_radians)
         || !std::isfinite(feedback.yaw_radians) || !std::isfinite(feedback.bullet_speed)
         || !std::isfinite(read_float(frame.yaw_large_raw))
-        || !std::isfinite(read_float(frame.yaw_velocity_raw))
-        || !std::isfinite(read_float(frame.pitch_velocity_raw))
+        || !std::isfinite(feedback.yaw_actual_vel_rad_s)
+        || !std::isfinite(feedback.pitch_actual_vel_rad_s)
         || (frame.referee_flags & 0xF8U) != 0U) {
         return std::nullopt;
     }

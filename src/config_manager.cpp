@@ -1,4 +1,5 @@
 #include "config_manager.hpp"
+#include "qd_protocol.hpp"
 
 #include <fstream>
 #include <cmath>
@@ -137,6 +138,10 @@ std::string ConfigManager::to_json() const {
         auto s = cfg["Serial"];
         js << "\"port_name\": " << yaml_to_json_str(s, "port_name") << ",";
         js << "\"use_mcu_timestamp\": " << (s["use_mcu_timestamp"].as<bool>(false) ? "true" : "false") << ",";
+        // 仅旧配置缺项时使用毫秒。无效值交给工作台提示并允许修正。
+        js << "\"mcu_timestamp_unit\": "
+           << (s["mcu_timestamp_unit"] ? yaml_to_json_str(s, "mcu_timestamp_unit") : "\"ms\"")
+           << ",";
         js << "\"timeshift_cam_imu\": " << std::setprecision(17)
            << s["timeshift_cam_imu"].as<double>(0.0) << ",";
         js << "\"baud_rate\": " << (s["baud_rate"] ? s["baud_rate"].as<std::string>() : "921600");
@@ -199,6 +204,11 @@ bool ConfigManager::update_from_json(const std::string& json_body,
         // Serial sub-block
         {
             auto serial = cfg["Serial"];
+            if (body["Serial"] && body["Serial"]["mcu_timestamp_unit"]) {
+                const auto unit = body["Serial"]["mcu_timestamp_unit"].as<std::string>("");
+                parse_mcu_timestamp_unit(unit);
+                serial["mcu_timestamp_unit"] = unit;
+            }
             for (const auto key : {"port_name", "baud_rate", "use_mcu_timestamp", "timeshift_cam_imu"}) {
                 auto v = extract_json_str(json_body, key);
                 if (v.empty()) continue;

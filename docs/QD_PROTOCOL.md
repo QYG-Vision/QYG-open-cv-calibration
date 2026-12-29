@@ -13,7 +13,7 @@ sentry_protocol.cpp 和 feedback_pose_timing.hpp 对齐。
 | 10～13 | float32 | 大 yaw，rad |
 | 14～17 | float32 | 小 yaw，rad，标定使用此值 |
 | 18～21 | float32 | 弹速，m/s |
-| 22～25 | uint32 | 姿态采样时刻，ms |
+| 22～25 | uint32 | 姿态采样时刻，微秒计数，旧固件可选毫秒 |
 | 26～29 | float32 | 小 yaw 角速度，rad/s |
 | 30～33 | float32 | pitch 角速度，rad/s |
 | 34 | uint8 | 姿态年龄，高位表示支持，低七位为毫秒 |
@@ -31,7 +31,8 @@ sentry_protocol.cpp 和 feedback_pose_timing.hpp 对齐。
 年龄功能未启用时仍可使用姿态。裁判数据失效不影响有效姿态。
 
 姿态按 Rz(小 yaw) × Ry(pitch) × Rx(roll) 组成，直接使用弧度。
-启用 Serial.use_mcu_timestamp 后以采样时刻对齐主机单调时钟，处理 uint32 回绕，
+启用 `Serial.use_mcu_timestamp` 时，`Serial.mcu_timestamp_unit` 选 `us`（微秒）或 `ms`（毫秒），旧配置缺项按毫秒读取。
+先按原始 uint32 相减，微秒计数每 4294.967296 秒回绕，0 有效。同批按采样间隔回推，映射到主机单调时钟，已入队的姿态时间保持不变。重复或非递增时间不入队，同步偏差超过 200 ms 时清空异常段。
 不再扣减姿态年龄。关闭时使用主机接收时间。查询时刻为图像时间加
 Serial.timeshift_cam_imu（秒），相邻四元数用 SLERP 插值。
 手眼采集和验证缺少有效插值时跳过该图像。时间偏移标定和独立验证流程见 [README](../README.md)。
