@@ -38,7 +38,7 @@ distort_coeffs:
   - -0.00016071511880599748
   - 0
 Serial:
-  port_name: /dev/serial/by-id/usb-Echo_Echo_385533403134-if00
+  port_name: /dev/serial/by-id/usb-Echo_Echo_385B334B3134-if00
   baud_rate: 921600
   use_mcu_timestamp: true
   mcu_timestamp_unit: us
