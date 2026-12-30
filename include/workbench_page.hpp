@@ -164,10 +164,11 @@ header .info span{color:#6c7086}header .info strong{color:#cdd6f4}
   </section>
   <div id="video-area">
     <div class="placeholder" id="video-placeholder">等待视频流连接...</div>
-    <img id="stream-img" src="" alt="video" style="display:none">
+    <img id="stream-img" alt="相机实时预览" style="display:none">
     <div class="stream-overlay" id="stream-hud" style="display:none"></div>
   </div>
   <div id="action-bar">
+    <button id="preview-reconnect" onclick="connectPreview(true)">重连画面</button>
     <button id="act-collect" onclick="sendAction('collect')" disabled>采集</button>
     <button id="act-auto" onclick="sendAction('toggle_auto_collect')" disabled>自动采集</button>
     <button id="act-skip" onclick="sendAction('skip')" disabled>跳过</button>
@@ -256,7 +257,10 @@ header .info span{color:#6c7086}header .info strong{color:#cdd6f4}
 let currentTask = null;
 let session = {state:'idle',task_type:'',phase:'空闲',auto_collect:false};
 let configDirty = false;
-let knownStream = false;
+const preview = document.getElementById('stream-img');
+let previewRetryAt = 0;
+let previewStartedAt = 0;
+let sessionOffline = false;
 let loadedConfig = null;
 let reviewingOffset = false;
 
@@ -436,13 +440,59 @@ function updateGuide() {
     active && !review ? '只统计有连续姿态覆盖的图像，最长 12 秒' : '偏移显示为毫秒，配置使用秒';
 }
 
+// 预览只订阅已有图像，不启动标定任务或串口。复用会话轮询，避免每次失败都创建定时器。
+function clearPreview(message) {
+  preview.removeAttribute('src');
+  preview.style.display = 'none';
+  document.getElementById('stream-hud').style.display = 'none';
+  const placeholder = document.getElementById('video-placeholder');
+  placeholder.textContent = message;
+  placeholder.style.display = 'block';
+}
+
+function connectPreview(force = false) {
+  if (sessionOffline) return;
+  const now = Date.now();
+  if (!force && preview.hasAttribute('src')) {
+    // 部分浏览器显示 MJPEG 首帧时不会立即触发 load。
+    if (preview.naturalWidth) return showPreview();
+    if (now - previewStartedAt < 8000) return;
+  }
+  if (!force && now < previewRetryAt) return;
+  clearPreview('正在连接相机预览…');
+  previewStartedAt = now;
+  preview.src = '/stream?window=workbench&t=' + now;
+}
+
+function showPreview() {
+  if (!preview.hasAttribute('src') || preview.style.display === 'block') return;
+  document.getElementById('video-placeholder').style.display = 'none';
+  preview.style.display = 'block';
+  document.getElementById('stream-hud').style.display = 'block';
+}
+preview.onload = showPreview;
+preview.onerror = () => {
+  if (!preview.hasAttribute('src')) return;
+  clearPreview('视频流已断开，正在重试…');
+  previewRetryAt = Date.now() + 2000;
+};
+
 // ---- API calls ----
 async function fetchSession() {
   try {
-    const r = await fetch('/api/session');
+    const r = await fetch('/api/session', {cache:'no-store'});
+    if (!r.ok) throw new Error('HTTP ' + r.status);
     session = await r.json();
-    updateUI();
-  } catch(e) { document.getElementById('dot').className = 'dot off'; }
+  } catch(e) {
+    if (!sessionOffline) clearPreview('工作台连接中断，等待服务恢复…');
+    sessionOffline = true;
+    document.getElementById('dot').className = 'dot off';
+    return;
+  }
+  if (sessionOffline && !configDirty) fetchConfig();
+  sessionOffline = false;
+  connectPreview();
+  updateUI();
 }
 
 async function fetchConfig() {
@@ -625,16 +675,8 @@ function updateUI() {
     serEl.title = '';
   }
 
-  // stream
-  if (!knownStream && session.state !== 'idle') {
-    document.getElementById('video-placeholder').style.display = 'none';
-    document.getElementById('stream-img').style.display = 'block';
-    document.getElementById('stream-img').src = '/stream?window=workbench&t='+Date.now();
-    document.getElementById('stream-hud').style.display = 'block';
-    knownStream = true;
-  }
-  if (session.state === 'idle') {
-    document.getElementById('stream-hud').textContent = '等待任务启动';
+  if (session.state === 'idle' || session.state === 'stopped') {
+    document.getElementById('stream-hud').textContent = '实时预览 · 未启动标定';
   } else {
     document.getElementById('stream-hud').textContent =
       '阶段: '+session.phase+' | 样本: '+session.sample_count+
