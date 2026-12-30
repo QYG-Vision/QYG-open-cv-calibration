@@ -8,8 +8,8 @@ HIK:
   reverse_xy: true
   enable_frame_rate: true
   frame_rate: 160
-  exposure_time: 5000
-  gain: 16.9
+  exposure_time: 10000
+  gain: 16
   adc_bit_depth: device_default
   pixel_format: BayerRG8
 UVC:
@@ -22,20 +22,20 @@ UVC:
 IMG:
   images_path: /home/qidian/images
 camera_matrix:
-  - 1859.4781958171695
+  - 1845.9322572704284
   - 0
-  - 812.40523233258034
+  - 820.21074079513699
   - 0
-  - 1859.2998599817872
-  - 604.41745658636978
+  - 1845.2124960999035
+  - 599.22455403142624
   - 0
   - 0
   - 1
 distort_coeffs:
-  - -0.030985251657355321
-  - 0.14763737749045439
-  - 0.00072647391130630521
-  - -0.00016071511880599748
+  - -0.03298794522131121
+  - 0.15724122143419347
+  - -0.00032484838011131225
+  - 0.00043997760545368982
   - 0
 Serial:
   port_name: /dev/serial/by-id/usb-Echo_Echo_385B334B3134-if00
@@ -51,4 +51,4 @@ auto_collect_param_distance: 0.20000000000000001
 auto_collect_param_ranges: [0.7, 0.7, 0.4, 0.5]
 auto_collect_goodenough_samples: 40
 auto_collect_max_chessboard_speed: -1.0
-auto_collect_sharpness_threshold: 40.0
+auto_collect_sharpness_threshold: 40
