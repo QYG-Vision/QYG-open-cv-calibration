@@ -389,10 +389,13 @@ function updateGuide() {
           t.compensated_deg < t.zero_deg ? '当前配置比零偏移更稳定。' : '当前配置未改善，建议重新动态标定。')+'</p>';
       }
     } else if (same && session.state === 'running') {
+      const boardLabel = t.board_visible ? '图像通过' : t.board_detected ? '已识别整板，图像未通过' : '未检测到整板';
+      const sharpness = t.sharpness == null ? '' : metric(t.sharpness >= t.sharpness_threshold,
+        '清晰度 '+t.sharpness.toFixed(1)+' / '+t.sharpness_threshold);
       html += '<strong>'+(validation ? '验证 '+ms(t.candidate_ms ?? t.current_ms)+' · 换一种摆动节奏' :
         '自动采集中 · 建议往复摆动 6～10 秒')+'</strong>'+
-        '<p>只动云台，板和底座不动。左右各约 5°，每秒左右摆动一趟，平滑换向，整块板始终留在画面里。</p>'+
-        '<div class="metrics">'+metric(t.board_visible,t.board_visible?'板清晰':'未识别清晰整板')+
+        '<p>只动云台，板和底座不动。左右各约 5°，每秒往返一次，平滑换向，整块板始终留在画面里。</p>'+
+        '<div class="metrics">'+metric(t.board_visible,boardLabel)+sharpness+
         metric(t.imu_ready,t.imu_ready?'姿态连续':'姿态缺样')+
         metric(session.sample_count>=30,'有效帧 '+session.sample_count+'/30')+
         metric(t.duration_s>=4,t.duration_s.toFixed(1)+'/4 秒')+
@@ -430,7 +433,7 @@ function updateGuide() {
   document.getElementById('act-reset').textContent = timed ? '清空重采' : '重置统计';
   document.getElementById('btn-recal').disabled = active || !['intrinsic_calibration','handeye_calibration'].includes(id);
   if (timed) document.getElementById('hint-text').textContent =
-    active && !review ? '仅统计最近 12 秒的有效帧' : '偏移显示为毫秒，配置使用秒';
+    active && !review ? '只统计有连续姿态覆盖的图像，最长 12 秒' : '偏移显示为毫秒，配置使用秒';
 }
 
 // ---- API calls ----

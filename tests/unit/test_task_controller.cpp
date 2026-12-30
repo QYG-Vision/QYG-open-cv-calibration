@@ -90,6 +90,28 @@ TEST(TaskController, QueuedStartChangesStateOnlyWhenDrained) {
     EXPECT_EQ(controller.snapshot().state, "running");
 }
 
+TEST(TaskController, TimingSnapshotSeparatesBoardDetectionFromImageAcceptance) {
+    qd::TaskController controller(test_config_path(), ".");
+    auto snapshot = controller.snapshot();
+    snapshot.motion.imu_ready = true;
+    snapshot.motion.board.detected = true;
+    snapshot.motion.board.sharpness = 25.5;
+    snapshot.motion.board.sharpness_threshold = 40;
+    snapshot.motion.board.rejection = "清晰度不足";
+    const auto timing = YAML::Load(snapshot.to_json())["timing"];
+    EXPECT_TRUE(timing["board_detected"].as<bool>());
+    EXPECT_FALSE(timing["board_visible"].as<bool>());
+    EXPECT_EQ(timing["sharpness"].as<double>(), 25.5);
+    EXPECT_EQ(timing["sharpness_threshold"].as<double>(), 40);
+    EXPECT_EQ(timing["hint"].as<std::string>(), "清晰度不足");
+
+    snapshot.motion.board = {};
+    const auto missing = YAML::Load(snapshot.to_json())["timing"];
+    EXPECT_FALSE(missing["board_detected"].as<bool>());
+    EXPECT_FALSE(missing["sharpness"]);
+    EXPECT_FALSE(missing["sharpness_threshold"]);
+}
+
 TEST(TaskController, RejectsOfflineDynamicCalibrationAndUnvalidatedWriteback) {
     ScratchCwd temp;
     auto config = YAML::LoadFile(test_config_path());

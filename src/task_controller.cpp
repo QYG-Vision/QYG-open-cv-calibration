@@ -121,8 +121,13 @@ std::string TaskSnapshot::to_json() const {
        << ",\"duration_s\":" << motion.duration_s
        << ",\"swing_deg\":" << motion.swing_deg
        << ",\"turns\":" << motion.turns
-       << ",\"board_visible\":" << (motion.board_visible ? "true" : "false")
-       << ",\"imu_ready\":" << (motion.imu_ready ? "true" : "false")
+       << ",\"board_detected\":" << (motion.board.detected ? "true" : "false")
+       << ",\"board_visible\":" << (motion.board.accepted ? "true" : "false");
+    if (motion.board.sharpness) {
+        js << ",\"sharpness\":" << *motion.board.sharpness
+           << ",\"sharpness_threshold\":" << motion.board.sharpness_threshold;
+    }
+    js << ",\"imu_ready\":" << (motion.imu_ready ? "true" : "false")
        << ",\"hint\":" << std::quoted(motion.hint());
     if (candidate_ms) js << ",\"candidate_ms\":" << *candidate_ms;
     if (timing_result) {

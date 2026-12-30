@@ -11,13 +11,22 @@
 
 namespace qd::calibrate {
 
+/// @brief 最新一帧的图像检查结果。识别到整板后仍需通过清晰度和几何检查。
+struct BoardObservation {
+    bool detected = false;
+    bool accepted = false;  ///< 已进入等待姿态匹配的样本队列。
+    std::optional<double> sharpness;
+    double sharpness_threshold = 0;
+    std::string rejection;
+};
+
 /// @brief 同时满足图像检测和姿态覆盖条件的动态采集进度。
 struct MotionProgress {
     int frames = 0;
     int turns = 0;
     double duration_s = 0;
     double swing_deg = 0;
-    bool board_visible = false;
+    BoardObservation board;
     bool imu_ready = false;
 
     /// @brief 返回当前还需完成的动作，空字符串表示可以计算。
@@ -81,7 +90,7 @@ private:
     HandEyeResult handeye_;
     double current_ms_ = 0;
     double sharpness_ = 0;
-    bool board_visible_ = false;
+    BoardObservation observation_;
     Time latest_{};
     std::deque<Sample> samples_;
 };

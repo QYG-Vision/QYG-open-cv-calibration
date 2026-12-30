@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <fmt/core.h>
 #include <stdexcept>
 
 namespace qd::calibrate {
@@ -36,9 +37,10 @@ struct Swing {
 
 std::string MotionProgress::hint() const {
     if (!imu_ready) return "等待连续姿态。检查串口、姿态发布时间戳和反馈频率";
-    if (!board_visible) return "让整块板回到画面内。若有拖影，请缩短曝光并补光";
+    if (!board.detected) return "未检测到整板。检查标定板是否完整入镜、照明是否均匀";
+    if (!board.accepted) return board.rejection;
     if (swing_deg < 6) return "左右摆动云台，让总摆幅达到 6°，保持整块板可见";
-    if (turns < 3) return "继续往复，平滑加减速并至少换向 3 次";
+    if (turns < 3) return "在当前有效时段内至少换向 3 次。左右各约 5°，每秒往返一次";
     if (frames < 30 || duration_s < 4) return "继续往复，采满 4 秒且至少 30 帧";
     return {};
 }
@@ -70,21 +72,31 @@ TimeShiftCalibrator::TimeShiftCalibrator(const std::string& config_path): board_
 
 void TimeShiftCalibrator::reset() {
     samples_.clear();
-    board_visible_ = false;
+    observation_ = {};
     latest_ = {};
 }
 
 void TimeShiftCalibrator::observe(cv::Mat& image, Time timestamp) {
     if (timestamp <= latest_) return;
     latest_ = timestamp;
-    board_visible_ = false;
+    observation_ = {};
     while (!samples_.empty() && timestamp - samples_.front().stamp > 12s)
         samples_.pop_front();
 
     std::vector<cv::Point2f> pixels;
     std::vector<cv::Point3f> points;
     if (!detect_board(board_, image, pixels, points)) return;
-    if (sharpness_ > 0 && compute_sharpness(image, pixels) < sharpness_) return;
+    observation_.detected = true;
+    if (sharpness_ > 0) {
+        observation_.sharpness_threshold = sharpness_;
+        observation_.sharpness = compute_sharpness(image, pixels);
+        if (*observation_.sharpness < sharpness_) {
+            observation_.rejection = fmt::format(
+                "整板已识别，原图清晰度 {:.1f} 低于 {:.1f}。先均匀补光，静止时检查对焦，摆动时注意拖影",
+                *observation_.sharpness, sharpness_);
+            return;
+        }
+    }
 
     // 以整板点集的质心为原点，避免对称图案角点序号翻转导致方向跳变。
     cv::Point3f center{};
@@ -95,19 +107,28 @@ void TimeShiftCalibrator::observe(cv::Mat& image, Time timestamp) {
     cv::Mat rotation, translation;
     if (!cv::solvePnP(points, pixels, intrinsics_, distortion_, rotation, translation,
                       false, cv::SOLVEPNP_IPPE) ||
-        !cv::checkRange(translation) || translation.at<double>(2) <= 0)
+        !cv::checkRange(translation) || translation.at<double>(2) <= 0) {
+        observation_.rejection = "整板已识别，位姿解算失败。请核对板型和相机内参";
         return;
+    }
     std::vector<cv::Point2f> projected;
     cv::projectPoints(points, rotation, translation, intrinsics_, distortion_, projected);
     const double rms = calculate_reprojection_error(pixels, projected);
-    if (!std::isfinite(rms) || rms > 2.0) return;
+    if (!std::isfinite(rms) || rms > 2.0) {
+        observation_.rejection = fmt::format(
+            "整板已识别，重投影误差 {:.2f} px 未通过检查（上限 2 px）。请核对板型和相机内参", rms);
+        return;
+    }
 
     const cv::Mat position = handeye_.rotation * translation * 0.001 + handeye_.translation_m;
     Eigen::Vector3d ray;
     cv::cv2eigen(position, ray);
-    if (!ray.allFinite() || ray.norm() < 1e-6) return;
+    if (!ray.allFinite() || ray.norm() < 1e-6) {
+        observation_.rejection = "整板已识别，变换后的板中心方向无效。请检查手眼外参";
+        return;
+    }
     samples_.push_back({timestamp, ray.normalized()});
-    board_visible_ = true;
+    observation_.accepted = true;
     cv::drawChessboardCorners(image, board_.boardSize, pixels, true);
 }
 
@@ -123,7 +144,7 @@ TimeShiftCalibrator::matched(const PoseTimeline& poses) const {
 
 MotionProgress TimeShiftCalibrator::progress(const PoseTimeline& poses) const {
     MotionProgress p;
-    p.board_visible = board_visible_;
+    p.board = observation_;
     p.imu_ready = poses.covers(latest_ - 120ms, latest_ - 60ms);
     const auto frames = matched(poses);
     p.frames = static_cast<int>(frames.size());
